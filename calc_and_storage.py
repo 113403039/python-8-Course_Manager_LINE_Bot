@@ -6,10 +6,39 @@ import re
 import tempfile
 
 
-DATA_FILE = os.path.join(os.path.dirname(__file__), "data", "users.json")
+if os.name == "nt":
+    DATA_DIRECTORY = os.environ.get(
+        "LOCALAPPDATA",
+        os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+    )
+else:
+    DATA_DIRECTORY = os.environ.get(
+        "XDG_DATA_HOME",
+        os.path.join(os.path.expanduser("~"), ".local", "share"),
+    )
+
+DEFAULT_DATA_FILE = os.path.join(DATA_DIRECTORY, "CourseManagerLineBot", "users.json")
+DATA_FILE = DEFAULT_DATA_FILE
+LEGACY_DATA_FILE = os.path.join(os.path.dirname(__file__), "data", "users.json")
 
 
 def load_data():
+    # 舊版把資料放在專案資料夾，首次更新時遷移到使用者資料目錄。
+    if (
+        DATA_FILE == DEFAULT_DATA_FILE
+        and not os.path.exists(DATA_FILE)
+        and os.path.isfile(LEGACY_DATA_FILE)
+    ):
+        with open(LEGACY_DATA_FILE, "r", encoding="utf-8") as file:
+            try:
+                data = json.load(file)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    "data/users.json 的 JSON 格式損壞，未覆蓋原始資料。"
+                ) from error
+        save_data(data)
+        return data
+
     # 讀取使用者資料；檔案不存在時建立空的 users 結構。
     if not os.path.exists(DATA_FILE):
         data = {"users": {}}

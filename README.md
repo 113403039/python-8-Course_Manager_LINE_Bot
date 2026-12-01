@@ -32,6 +32,8 @@ python app.py
 
 LINE 無法直接連線到一般本機網址。若要讓手機 LINE 收到回覆，還需要啟動 HTTPS tunnel，將 LINE Developers 的 Webhook URL 設為 tunnel 提供的公開 HTTPS `/callback` 網址，並啟用 Webhook。電腦、Flask 和 tunnel 都必須保持運作；關閉 VS Code 不等於關機後仍能使用。
 
+使用者資料預設儲存在 Windows 的 `%LOCALAPPDATA%\CourseManagerLineBot\users.json`（其他平台使用 XDG 使用者資料目錄），不依賴專案工作區。舊版的 `data/users.json` 會在首次啟動時遷移到新位置；啟動日誌會列出實際資料檔路徑。請勿刪除該資料檔，且需自行備份。
+
 ## LINE 六格 Rich Menu
 
 Rich Menu 需在 LINE Official Account Manager 建立及發布；本專案只處理按鈕送來的文字訊息，**不會自動建立或發布選單**。建立六個「傳送文字」動作並對應如下：
