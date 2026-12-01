@@ -15,6 +15,11 @@ def confirm_pending(user_data):
     pending_type = pending.get("type")
     if pending_type == "grading":
         course_name = pending["course"]
+        is_valid, validation_message = calc_and_storage.validate_weights(
+            pending.get("grading")
+        )
+        if not is_valid:
+            return f"待確認的配分無效：{validation_message}"
         courses = user_data.setdefault("courses", {})
 
         # 重設課程配分時，依規格清除舊成績與考試。
@@ -40,6 +45,18 @@ def confirm_pending(user_data):
 
         course.setdefault("grades", {})[item] = score
         result = f"課程「{course_name}」的成績項目「{item}」已儲存為 {score} 分。"
+
+    elif pending_type == "target":
+        course_name = pending.get("course")
+        course = user_data.get("courses", {}).get(course_name)
+        if course is None:
+            return f"待確認的課程「{course_name}」不存在，無法儲存目標。"
+        target_score = pending.get("score")
+        is_valid, validation_message = _validate_target_score(target_score)
+        if not is_valid:
+            return f"待確認的目標無效：{validation_message}"
+        course["target_score"] = target_score
+        result = f"課程「{course_name}」的學期目標已設定為 {target_score:g} 分。"
 
     elif pending_type == "event":
         course_name = pending.get("course")
@@ -71,6 +88,241 @@ def cancel_pending(user_data):
     return "已取消待確認操作，正式課程資料沒有變更。"
 
 
+def _list_all_exams(user_data):
+    """優先使用 A 提供的彙整函式；尚未提供時安全讀取既有 events。"""
+    list_function = getattr(calc_and_storage, "list_all_exams", None)
+    if callable(list_function):
+        raw_exams = list_function(user_data)
+    else:
+        raw_exams = []
+        courses = user_data.get("courses", {})
+        if isinstance(courses, dict):
+            for course_name, course in courses.items():
+                if not isinstance(course, dict):
+                    continue
+                events = course.get("events", [])
+                if not isinstance(events, list):
+                    continue
+                for event in events:
+                    if isinstance(event, dict):
+                        raw_exams.append(
+                            {
+                                "course": course_name,
+                                "name": event.get("name"),
+                                "date": event.get("date"),
+                            }
+                        )
+
+    exams = []
+    if not isinstance(raw_exams, list):
+        return exams
+    for event in raw_exams:
+        if not isinstance(event, dict):
+            continue
+        course_name = event.get("course")
+        exam_name = event.get("name")
+        event_date = event.get("date")
+        if not isinstance(course_name, str) or not course_name.strip():
+            continue
+        if not isinstance(exam_name, str) or not exam_name.strip():
+            continue
+        is_valid, _ = calc_and_storage.valid_date(event_date)
+        if not is_valid:
+            continue
+        exams.append(
+            {"course": course_name, "name": exam_name, "date": event_date}
+        )
+    return sorted(exams, key=lambda event: (event["date"], event["course"]))
+
+
+def _validate_target_score(score):
+    """重用既有分數驗證，並限制學期目標不得超過 100。"""
+    is_valid, message = calc_and_storage.validate_score(score)
+    if not is_valid:
+        return False, message
+    if score > 100:
+        return False, "學期目標必須介於 0 到 100 分。"
+    return True, message
+
+
+def _advance_grade_flow(user_data, answer):
+    """處理新增成績流程的一個回答；完成後轉成既有的 grade pending。"""
+    flow = user_data["flow"]
+    step = flow.get("step")
+    flow_data = flow.setdefault("data", {})
+
+    if step == "ask_score":
+        try:
+            if answer.lstrip("+-").isdigit():
+                score = int(answer)
+            else:
+                score = float(answer)
+        except ValueError:
+            return "分數格式錯誤，請輸入數字，例如 85 或 87.5。"
+
+        is_valid, validation_message = calc_and_storage.validate_score(score)
+        if not is_valid:
+            return f"{validation_message}\n請重新輸入這次的成績分數，例如 105。"
+
+        flow_data["score"] = score
+        flow["step"] = "ask_course"
+        return f"{validation_message}\n請輸入課程名稱，例如 統計學。"
+
+    if step == "ask_course":
+        course = user_data["courses"].get(answer)
+        if course is None:
+            courses = list(user_data["courses"])
+            available = "、".join(courses) if courses else "目前沒有已建立的課程"
+            return f"找不到課程「{answer}」。目前課程：{available}。請重新輸入課程名稱。"
+
+        grading = course.get("grading", {})
+        if not isinstance(grading, dict) or not grading:
+            return f"課程「{answer}」目前沒有評分項目，請先建立配分。"
+
+        flow_data["course"] = answer
+        flow["step"] = "ask_item"
+        return (
+            f"課程「{answer}」已有評分項目：{'、'.join(grading)}。\n"
+            "請輸入要登記成績的評分項目。"
+        )
+
+    if step == "ask_item":
+        course_name = flow_data.get("course")
+        course = user_data["courses"].get(course_name)
+        grading = course.get("grading", {}) if course is not None else {}
+        if not isinstance(grading, dict) or answer not in grading:
+            available = "、".join(grading) if isinstance(grading, dict) else ""
+            return f"找不到評分項目「{answer}」。可選項目：{available}。請重新輸入。"
+
+        old_grades = course.get("grades", {})
+        old_score = old_grades.get(answer) if isinstance(old_grades, dict) else None
+        score = flow_data["score"]
+        pending_data = {
+            "type": "grade",
+            "course": course_name,
+            "item": answer,
+            "score": score,
+        }
+        set_pending(user_data, pending_data)
+        user_data["flow"] = None
+
+        lines = [
+            f"成績預覽：課程「{course_name}」",
+            f"項目：{answer}",
+        ]
+        if old_score is not None:
+            lines.append(f"原成績：{old_score} 分")
+            lines.append(f"新成績：{score} 分")
+        else:
+            lines.append(f"分數：{score} 分")
+        is_valid, validation_message = calc_and_storage.validate_score(score)
+        if "警告" in validation_message:
+            lines.append(validation_message)
+        lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
+        return "\n".join(lines)
+
+    user_data["flow"] = None
+    return "新增成績流程資料異常，已結束流程。請重新輸入「新增成績」。"
+
+
+def _advance_grading_flow(user_data, answer):
+    """處理新增配分的逐步輸入，直到完成後才建立 grading pending。"""
+    flow = user_data["flow"]
+    step = flow.get("step")
+    flow_data = flow.setdefault("data", {})
+
+    if step == "ask_course":
+        if not answer.strip():
+            return "課程名稱不可空白，請重新輸入課程名稱。"
+        flow_data["course"] = answer
+        flow_data["grading"] = {}
+        flow["step"] = "ask_item"
+        return "請輸入第一個評分項目名稱，例如 作業。"
+
+    if step == "ask_item":
+        if not answer.strip() or any(character.isspace() for character in answer):
+            return "評分項目名稱不可空白或包含空格，請重新輸入。"
+        grading = flow_data.setdefault("grading", {})
+        if answer in grading:
+            return f"評分項目「{answer}」已存在，請輸入不同的項目名稱。"
+        if len(grading) >= 20:
+            return "每門課最多設定 20 個評分項目，請輸入「完成」檢查配分。"
+        flow_data["current_item"] = answer
+        flow["step"] = "ask_weight"
+        return f"「{answer}」占總成績幾 %？請輸入 0 到 100 的整數，例如 20。"
+
+    if step == "ask_weight":
+        if not answer.lstrip("+-").isdigit():
+            return "比例必須是 0 到 100 的整數，請重新輸入。"
+        weight = int(answer)
+        if not 0 <= weight <= 100:
+            return "比例必須介於 0 到 100，請重新輸入整數比例。"
+
+        flow_data["grading"][flow_data.pop("current_item")] = weight
+        flow["step"] = "ask_continue"
+        total = sum(flow_data["grading"].values())
+        return (
+            f"已加入此項目，目前共 {len(flow_data['grading'])} 項、合計 {total}%。\n"
+            "輸入「繼續」新增項目，或輸入「完成」檢查總配分。"
+        )
+
+    if step == "ask_continue":
+        if answer == "繼續":
+            if len(flow_data.get("grading", {})) >= 20:
+                return "已達每門課 20 個項目的上限，請輸入「完成」檢查總配分。"
+            flow["step"] = "ask_item"
+            return "請輸入下一個評分項目名稱。"
+        if answer != "完成":
+            return "請輸入「繼續」新增項目，或輸入「完成」檢查總配分。"
+
+        grading = flow_data.get("grading", {})
+        is_valid, validation_message = calc_and_storage.validate_weights(grading)
+        if not is_valid:
+            if "不足 100%" in validation_message:
+                return (
+                    f"{validation_message}\n請輸入「繼續」補充項目；"
+                    "配分達到或超過 100% 後再輸入「完成」。"
+                )
+            return f"{validation_message}\n請輸入「繼續」修改配分項目。"
+
+        course_name = flow_data["course"]
+        set_pending(
+            user_data,
+            {
+                "type": "grading",
+                "course": course_name,
+                "grading": dict(grading),
+            },
+        )
+        user_data["flow"] = None
+        lines = [f"配分預覽：課程「{course_name}」"]
+        lines.extend(f"{item}：{weight}%" for item, weight in grading.items())
+        total = sum(grading.values())
+        lines.append(f"總計：{total}%")
+        if total > 100:
+            lines.append(validation_message)
+        if course_name in user_data["courses"]:
+            lines.append(
+                "警告：確認後會重設配分，並清除原有成績、考試資料及學習目標（target_score）。"
+            )
+        lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
+        return "\n".join(lines)
+
+    user_data["flow"] = None
+    return "新增配分流程資料異常，已結束流程。請重新輸入「開始配分」。"
+
+
+def _advance_flow(user_data, answer):
+    """共用 flow 入口，依流程類型分派目前這一步。"""
+    flow = user_data.get("flow") or {}
+    if flow.get("type") == "add_grade":
+        return _advance_grade_flow(user_data, answer)
+    if flow.get("type") == "add_grading":
+        return _advance_grading_flow(user_data, answer)
+    user_data["flow"] = None
+    return "目前流程資料異常，已結束流程。請重新開始。"
+
+
 def handle_text(user_id, text):
     # 每次指令都從 JSON 載入資料，並依 LINE user_id 隔離使用者。
     data = calc_and_storage.load_data()
@@ -78,6 +330,7 @@ def handle_text(user_id, text):
     user_data = users.setdefault(user_id, {"courses": {}, "pending": None})
     user_data.setdefault("courses", {})
     user_data.setdefault("pending", None)
+    user_data.setdefault("flow", None)
 
     # split() 同時去除首尾空白，並把連續空白整理成單一分隔符號。
     parts = text.split()
@@ -95,17 +348,21 @@ def handle_text(user_id, text):
     message = " ".join(parts)
 
     if message == "確認":
+        if user_data.get("flow"):
+            return "請先完成目前問題，或輸入「取消」。"
         result = confirm_pending(user_data)
         if result.startswith("課程「"):
             calc_and_storage.save_data(data)
         return result
 
     elif message == "取消":
-        result = cancel_pending(user_data)
-        # 只有使用者資料本身有待辦時才需要保存清除結果。
-        if result.startswith("已取消"):
+        had_operation = bool(user_data.get("flow") or user_data.get("pending"))
+        user_data["flow"] = None
+        user_data["pending"] = None
+        if had_operation:
             calc_and_storage.save_data(data)
-        return result
+            return "已取消，本次資料未儲存。"
+        return "目前沒有進行中的操作。"
 
     elif message == "說明":
         return (
@@ -129,8 +386,132 @@ def handle_text(user_id, text):
             "9. 確認：儲存目前待確認的配分、成績或考試\n"
             "   例如：確認\n"
             "10. 取消：放棄目前待確認的操作\n"
-            "    例如：取消"
+            "    例如：取消\n"
+            "新增成績：依序輸入分數、課程名稱及評分項目，最後確認或取消。\n"
+            "開始配分：依序新增評分項目與比例，輸入完成檢查配分後再確認。"
         )
+
+    menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢"}
+    fixed_operation_entries = {
+        "配分", "成績", "考試", "設目標", "查目標", "試算"
+    }
+
+    if user_data.get("flow"):
+        if command in menu_entries or command in fixed_operation_entries:
+            return "你正在進行目前的操作，請先完成，或輸入「取消」後再開始其他操作。"
+        result = _advance_flow(user_data, message)
+        calc_and_storage.save_data(data)
+        return result
+
+    if user_data.get("pending") and (
+        command in menu_entries or command in fixed_operation_entries
+    ):
+        return "你有待確認的操作，請先輸入「確認」或「取消」後再開始其他操作。"
+
+    if message == "考試資訊":
+        exams = _list_all_exams(user_data)
+        if not exams:
+            return (
+                "目前沒有已登記考試。\n"
+                "可用「考試 課程名稱 考試名稱 YYYY-MM-DD」新增考試。"
+            )
+        lines = ["我的考試資訊"]
+        lines.extend(
+            f"{event['date']}｜{event['course']}｜{event['name']}"
+            for event in exams[:20]
+        )
+        if len(exams) > 20:
+            lines.append(f"尚有 {len(exams) - 20} 筆")
+        return "\n".join(lines)
+
+    if message == "學習目標":
+        return (
+            "學習目標管理\n"
+            "1. 設定目標：設目標 統計學 85\n"
+            "2. 查詢目標：查目標 統計學\n"
+            "3. 目標試算：試算 統計學 目標 85 項目 期末考\n"
+            "如需重新操作，輸入「取消」。"
+        )
+
+    if command == "設目標":
+        usage = "正確格式：設目標 課程名稱 目標分數，例如：設目標 統計學 85"
+        if len(parts) != 3:
+            return usage
+        course_name, target_text = parts[1], parts[2]
+        course = user_data["courses"].get(course_name)
+        if course is None:
+            return f"找不到課程「{course_name}」。請先建立課程配分。"
+        try:
+            target_score = (
+                int(target_text)
+                if target_text.lstrip("+-").isdigit()
+                else float(target_text)
+            )
+        except ValueError:
+            return f"目標分數必須是 0 到 100 的有限數字。\n{usage}"
+        is_valid, validation_message = _validate_target_score(target_score)
+        if not is_valid:
+            return f"{validation_message}\n{usage}"
+
+        set_pending(
+            user_data,
+            {"type": "target", "course": course_name, "score": target_score},
+        )
+        calc_and_storage.save_data(data)
+        lines = [
+            f"學習目標預覽：課程「{course_name}」",
+            f"目標分數：{target_score:g} 分",
+        ]
+        if "target_score" in course:
+            lines.append(f"目前目標：{course['target_score']} 分；確認後會更新目標。")
+        lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
+        return "\n".join(lines)
+
+    if command == "查目標":
+        if len(parts) != 2:
+            return "正確格式：查目標 課程名稱，例如：查目標 統計學"
+        course_name = parts[1]
+        course = user_data["courses"].get(course_name)
+        if course is None:
+            return f"找不到課程「{course_name}」。請先建立課程配分。"
+        grading = course.get("grading", {})
+        if not isinstance(grading, dict) or not grading:
+            return f"課程「{course_name}」尚未設定配分，無法查詢加權累計。"
+        grades = course.get("grades", {})
+        if not isinstance(grades, dict):
+            grades = {}
+        try:
+            known_total = calc_and_storage.weighted_total(grading, grades)
+        except (ValueError, TypeError, KeyError) as error:
+            return f"課程「{course_name}」的成績資料無法計算：{error}"
+        missing_items = [item for item in grading if item not in grades]
+        lines = [f"課程「{course_name}」的目標與成績："]
+        if "target_score" in course:
+            lines.append(f"學期目標：{course['target_score']} 分")
+        else:
+            lines.append("尚未設定學期目標，可輸入：設目標 課程名稱 目標分數")
+        lines.append(f"目前已知加權累計：{known_total:g} 分")
+        if missing_items:
+            lines.append("尚未輸入（未計入累計）：" + "、".join(missing_items))
+        return "\n".join(lines)
+
+    if message == "新增成績":
+        user_data["flow"] = {
+            "type": "add_grade",
+            "step": "ask_score",
+            "data": {},
+        }
+        calc_and_storage.save_data(data)
+        return "請輸入這次的成績分數，例如 105。"
+
+    if message == "開始配分":
+        user_data["flow"] = {
+            "type": "add_grading",
+            "step": "ask_course",
+            "data": {},
+        }
+        calc_and_storage.save_data(data)
+        return "請輸入課程名稱。"
 
     elif command == "考試":
         usage = (
