@@ -136,13 +136,8 @@ def _list_all_exams(user_data):
 
 
 def _validate_target_score(score):
-    """重用既有分數驗證，並限制學期目標不得超過 100。"""
-    is_valid, message = calc_and_storage.validate_score(score)
-    if not is_valid:
-        return False, message
-    if score > 100:
-        return False, "學期目標必須介於 0 到 100 分。"
-    return True, message
+    """使用共用資料驗證規則檢查學期目標。"""
+    return calc_and_storage.validate_target_score(score)
 
 
 def _advance_grade_flow(user_data, answer):
@@ -407,6 +402,21 @@ def handle_text(user_id, text):
         command in menu_entries or command in fixed_operation_entries
     ):
         return "你有待確認的操作，請先輸入「確認」或「取消」後再開始其他操作。"
+
+    if message == "成績查詢":
+        courses = user_data.get("courses", {})
+        if not isinstance(courses, dict) or not courses:
+            return "目前沒有已建立的課程，請先新增配分。"
+
+        lines = ["課程成績查詢"]
+        for course_name in courses:
+            if isinstance(course_name, str) and course_name.strip():
+                lines.append(
+                    f"{course_name}：查成績 {course_name}｜總成績 {course_name}"
+                )
+        if len(lines) == 1:
+            return "目前沒有已建立的課程，請先新增配分。"
+        return "\n".join(lines)
 
     if message == "考試資訊":
         exams = _list_all_exams(user_data)

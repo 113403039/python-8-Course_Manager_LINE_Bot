@@ -418,6 +418,17 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIn("查目標 統計學", result)
         self.assertIn("試算 統計學 目標 85 項目 期末考", result)
 
+    def test_grade_query_menu_lists_courses_and_query_commands(self):
+        result = self.send("成績查詢")
+        self.assertIn("統計學", result)
+        self.assertIn("查成績 統計學", result)
+        self.assertIn("總成績 統計學", result)
+
+    def test_grade_query_menu_explains_when_no_courses_exist(self):
+        result = self.send("成績查詢", user_id="EMPTY_USER")
+        self.assertIn("目前沒有已建立的課程", result)
+        self.assertIn("新增配分", result)
+
     def test_set_target_waits_for_confirmation_before_saving(self):
         preview = self.send("設目標 統計學 85")
         self.assertIn("學習目標預覽", preview)

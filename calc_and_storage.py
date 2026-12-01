@@ -133,6 +133,16 @@ def validate_score(score):
     return True, "成績格式正確"
 
 
+def validate_target_score(score):
+    # 學期目標不可超過 100；與單項成績不同，不接受超額目標。
+    valid, message = validate_score(score)
+    if not valid:
+        return False, message
+    if score > 100:
+        return False, "學期目標必須介於 0 到 100 分。"
+    return True, "目標分數格式正確。"
+
+
 def weighted_total(grading, grades):
     # 只累計已輸入的成績，不把未知項目當作零分或完整總分。
     if not isinstance(grading, dict) or not grading:
@@ -283,3 +293,46 @@ def query_events_by_date(user_data, event_date):
                     }
                 )
     return matches
+
+
+def list_all_exams(user_data):
+    """Return this user's valid exams ordered by date, then course name."""
+    if not isinstance(user_data, dict):
+        raise ValueError("使用者資料必須是 dict。")
+
+    courses = user_data.get("courses", {})
+    if not isinstance(courses, dict):
+        raise ValueError("課程資料必須是 dict。")
+
+    exams = []
+    for course_name, course_data in courses.items():
+        if not isinstance(course_name, str) or not course_name.strip():
+            continue
+        if not isinstance(course_data, dict):
+            continue
+
+        events = course_data.get("events", [])
+        if not isinstance(events, list):
+            continue
+
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+
+            exam_name = event.get("name")
+            event_date = event.get("date")
+            if not isinstance(exam_name, str) or not exam_name.strip():
+                continue
+            is_valid, _ = valid_date(event_date)
+            if not is_valid:
+                continue
+
+            exams.append(
+                {
+                    "course": course_name.strip(),
+                    "name": exam_name.strip(),
+                    "date": event_date,
+                }
+            )
+
+    return sorted(exams, key=lambda exam: (exam["date"], exam["course"]))
