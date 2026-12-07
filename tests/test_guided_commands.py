@@ -20,28 +20,25 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.seed_data()
 
     def seed_data(self):
-        calc_and_storage.save_data(
+        calc_and_storage.save_user_data(
+            self.user_id,
             {
-                "users": {
-                    self.user_id: {
-                        "courses": {
-                            "統計學": {
-                                "grading": {"作業": 20, "期中考": 30, "期末考": 50},
-                                "grades": {},
-                                "events": [],
-                            }
-                        },
-                        "pending": None,
+                "courses": {
+                    "統計學": {
+                        "grading": {"作業": 20, "期中考": 30, "期末考": 50},
+                        "grades": {},
+                        "events": [],
                     }
-                }
-            }
+                },
+                "pending": None,
+            },
         )
 
     def send(self, text, user_id=None):
         return commands.handle_text(user_id or self.user_id, text)
 
     def user_data(self, user_id=None):
-        return calc_and_storage.load_data()["users"][user_id or self.user_id]
+        return calc_and_storage.load_user_data(user_id or self.user_id)
 
     def start_until_item(self, score="85"):
         self.send("新增成績")
@@ -113,7 +110,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
     def test_overwrite_preview_shows_old_and_new_scores(self):
         user = self.user_data()
         user["courses"]["統計學"]["grades"]["期中考"] = 72
-        calc_and_storage.save_data({"users": {self.user_id: user}})
+        calc_and_storage.save_user_data(self.user_id, user)
 
         self.start_until_item("90")
         preview = self.send("期中考")
@@ -137,11 +134,10 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.send("新增成績", user_id="USER_B")
         self.send("88", user_id="USER_A")
 
-        data = calc_and_storage.load_data()["users"]
-        self.assertEqual(data["USER_A"]["flow"]["step"], "ask_course")
-        self.assertEqual(data["USER_A"]["flow"]["data"]["score"], 88)
-        self.assertEqual(data["USER_B"]["flow"]["step"], "ask_score")
-        self.assertEqual(data["USER_B"]["flow"]["data"], {})
+        self.assertEqual(self.user_data("USER_A")["flow"]["step"], "ask_course")
+        self.assertEqual(self.user_data("USER_A")["flow"]["data"]["score"], 88)
+        self.assertEqual(self.user_data("USER_B")["flow"]["step"], "ask_score")
+        self.assertEqual(self.user_data("USER_B")["flow"]["data"], {})
 
     def test_confirm_while_flow_is_incomplete_does_not_advance_or_save(self):
         self.send("新增成績")
@@ -270,7 +266,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         course["events"].append({"name": "期末考", "date": "2026-12-25"})
         course["target_score"] = 85
         original_course = deepcopy(course)
-        calc_and_storage.save_data({"users": {self.user_id: stored_user}})
+        calc_and_storage.save_user_data(self.user_id, stored_user)
 
         self.start_grading("統計學")
         self.add_grading_item("新配分", 100)
@@ -292,7 +288,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         course["events"].append({"name": "期中考", "date": "2026-12-25"})
         course["target_score"] = 85
         original_course = deepcopy(course)
-        calc_and_storage.save_data({"users": {self.user_id: stored_user}})
+        calc_and_storage.save_user_data(self.user_id, stored_user)
 
         self.start_grading("統計學")
         self.add_grading_item("新配分", 50)
@@ -319,11 +315,10 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.send("開始配分", user_id="USER_B")
         self.send("新課程A", user_id="USER_A")
 
-        users = calc_and_storage.load_data()["users"]
-        self.assertEqual(users["USER_A"]["flow"]["step"], "ask_item")
-        self.assertEqual(users["USER_A"]["flow"]["data"]["course"], "新課程A")
-        self.assertEqual(users["USER_B"]["flow"]["step"], "ask_course")
-        self.assertEqual(users["USER_B"]["flow"]["data"], {})
+        self.assertEqual(self.user_data("USER_A")["flow"]["step"], "ask_item")
+        self.assertEqual(self.user_data("USER_A")["flow"]["data"]["course"], "新課程A")
+        self.assertEqual(self.user_data("USER_B")["flow"]["step"], "ask_course")
+        self.assertEqual(self.user_data("USER_B")["flow"]["data"], {})
 
     def test_other_menu_entry_does_not_replace_active_flow_or_pending(self):
         self.send("開始配分")
@@ -342,18 +337,18 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertEqual(self.user_data()["pending"], pending_before)
 
     def test_exam_information_sorts_by_date_then_course_and_is_user_scoped(self):
-        data = calc_and_storage.load_data()
-        stats = data["users"][self.user_id]["courses"]["統計學"]
+        data = self.user_data()
+        stats = data["courses"]["統計學"]
         stats["events"] = [
             {"name": "期末考", "date": "2026-12-20"},
             {"name": "小考", "date": "2026-12-10"},
         ]
-        data["users"][self.user_id]["courses"]["物理"] = {
+        data["courses"]["物理"] = {
             "grading": {"期末考": 100},
             "grades": {},
             "events": [{"name": "期中考", "date": "2026-12-10"}],
         }
-        data["users"]["OTHER_USER"] = {
+        other_user = {
             "courses": {
                 "他人的課": {
                     "events": [{"name": "不應出現", "date": "2026-12-01"}]
@@ -361,7 +356,9 @@ class TestGuidedGradeCommand(unittest.TestCase):
             },
             "pending": None,
         }
-        calc_and_storage.save_data(data)
+        calc_and_storage.save_user_data(self.user_id, data)
+
+        calc_and_storage.save_user_data("OTHER_USER", other_user)
 
         result = self.send("考試資訊")
         lines = result.splitlines()
@@ -374,24 +371,24 @@ class TestGuidedGradeCommand(unittest.TestCase):
 
     def test_exam_information_handles_empty_and_malformed_events(self):
         self.assertIn("目前沒有已登記考試", self.send("考試資訊"))
-        data = calc_and_storage.load_data()
-        events = data["users"][self.user_id]["courses"]["統計學"]["events"]
+        data = self.user_data()
+        events = data["courses"]["統計學"]["events"]
         events.extend([
             {"name": "錯誤日期", "date": "2026/12/01"},
             {"date": "2026-12-02"},
             None,
             "bad event",
         ])
-        calc_and_storage.save_data(data)
+        calc_and_storage.save_user_data(self.user_id, data)
         self.assertIn("目前沒有已登記考試", self.send("考試資訊"))
 
     def test_exam_information_limits_output_to_20_and_reports_remaining(self):
-        data = calc_and_storage.load_data()
-        data["users"][self.user_id]["courses"]["統計學"]["events"] = [
+        data = self.user_data()
+        data["courses"]["統計學"]["events"] = [
             {"name": f"考試{i}", "date": f"2026-12-{i:02d}"}
             for i in range(1, 23)
         ]
-        calc_and_storage.save_data(data)
+        calc_and_storage.save_user_data(self.user_id, data)
 
         result = self.send("考試資訊")
         self.assertEqual(len(result.splitlines()), 22)
@@ -451,11 +448,11 @@ class TestGuidedGradeCommand(unittest.TestCase):
                 self.assertIsNone(self.user_data()["pending"])
 
     def test_query_target_shows_known_weighted_sum_and_unknown_items(self):
-        data = calc_and_storage.load_data()
-        course = data["users"][self.user_id]["courses"]["統計學"]
+        data = self.user_data()
+        course = data["courses"]["統計學"]
         course["target_score"] = 85
         course["grades"] = {"作業": 90, "期中考": 80}
-        calc_and_storage.save_data(data)
+        calc_and_storage.save_user_data(self.user_id, data)
 
         result = self.send("查目標 統計學")
         self.assertIn("學期目標：85 分", result)

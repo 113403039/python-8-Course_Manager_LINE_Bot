@@ -32,6 +32,22 @@ python app.py
 
 LINE 無法直接連線到一般本機網址。若要讓手機 LINE 收到回覆，還需要啟動 HTTPS tunnel，將 LINE Developers 的 Webhook URL 設為 tunnel 提供的公開 HTTPS `/callback` 網址，並啟用 Webhook。電腦、Flask 和 tunnel 都必須保持運作；關閉 VS Code 不等於關機後仍能使用。
 
+## 資料儲存與舊資料搬移
+
+每位 LINE 使用者的資料存放在專案內 `data/users/<SHA256(user_id)>.json`。已有舊資料時，請先停止 Flask 和本機示範程式，在專案目錄執行一次搬移，再啟動新版。
+
+```powershell
+python -c "import calc_and_storage as s; print(s.migrate_legacy_users())"
+```
+
+若曾使用把集中式資料存到專案外的版本，也要處理該位置的舊檔。可以執行以下指令檢查並搬移。回傳的 `users`、`courses` 是核對結果，`created` 是新建的檔案數。
+
+```powershell
+python -c "import calc_and_storage as s; p = s.EXTERNAL_LEGACY_FILE; print(s.migrate_legacy_users(p) if p.is_file() else '沒有專案外的舊資料')"
+```
+
+搬移會在每份來源旁建立 `users.json.bak`，來源及既有的個別檔案都會保留。若同一帳號在兩份來源有不同紀錄，請確認要保留的版本後再繼續。請把正式資料與備份保留在本機。
+
 ## LINE 六格 Rich Menu
 
 Rich Menu 需在 LINE Official Account Manager 建立及發布；本專案只處理按鈕送來的文字訊息，**不會自動建立或發布選單**。建立六個「傳送文字」動作並對應如下：

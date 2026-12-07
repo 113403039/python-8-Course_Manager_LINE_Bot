@@ -294,7 +294,7 @@ class TestGradeCommands(unittest.TestCase):
         return self.send("確認")
 
     def get_course(self):
-        return calc_and_storage.load_data()["users"][self.user_id]["courses"]["統計學"]
+        return calc_and_storage.load_user_data(self.user_id)["courses"]["統計學"]
 
     def test_week_one_grading_flow_still_works(self):
         result = self.create_course()
@@ -336,14 +336,14 @@ class TestGradeCommands(unittest.TestCase):
         negative_result = self.send("成績 統計學 期中考 -5")
         self.assertIn("不可為負數", negative_result)
         self.assertIsNone(
-            calc_and_storage.load_data()["users"][self.user_id]["pending"]
+            calc_and_storage.load_user_data(self.user_id)["pending"]
         )
 
         non_numeric_result = self.send("成績 統計學 期中考 abc")
         self.assertIn("不是數字", non_numeric_result)
         self.assertIn("例如：成績 統計學 期中考 85", non_numeric_result)
         self.assertIsNone(
-            calc_and_storage.load_data()["users"][self.user_id]["pending"]
+            calc_and_storage.load_user_data(self.user_id)["pending"]
         )
         self.assertEqual(self.get_course()["grades"], {})
 
@@ -414,7 +414,7 @@ class TestGradeCommands(unittest.TestCase):
     def test_trial_calculates_required_score_with_stored_and_assumed_grades(self):
         self.create_course()
         self.enter_grade("作業", 90)
-        with open(calc_and_storage.DATA_FILE, "rb") as file:
+        with open(calc_and_storage.get_user_path(self.user_id), "rb") as file:
             before = file.read()
         result = self.send("試算 統計學 目標 85 項目 期末考 假設 期中考 100 出席 100")
         self.assertIn("目標總成績：85 分", result)
@@ -422,7 +422,7 @@ class TestGradeCommands(unittest.TestCase):
         self.assertIn("期中考：100 分", result)
         self.assertIn("出席：100 分", result)
         self.assertIn("所需分數：67.5 分", result)
-        with open(calc_and_storage.DATA_FILE, "rb") as file:
+        with open(calc_and_storage.get_user_path(self.user_id), "rb") as file:
             self.assertEqual(file.read(), before)
         self.assertEqual(self.get_course()["grades"], {"作業": 90})
 
@@ -575,7 +575,7 @@ class TestGradeCommands(unittest.TestCase):
             "查日期 2027-01-01",
             "exit",
         ]
-        with patch.object(calc_and_storage, "DATA_FILE", os.path.join(self.temporary_directory.name, "demo.json")):
+        with patch.object(calc_and_storage, "DATA_FILE", os.path.join(self.temporary_directory.name, "demo", "users.json")):
             with patch("builtins.input", side_effect=inputs), patch.object(
                 sys, "argv", ["local_demo.py", "--user-id", self.user_id]
             ), contextlib.redirect_stdout(io.StringIO()) as output:
@@ -589,20 +589,20 @@ class TestGradeCommands(unittest.TestCase):
         self.assertIn("所需分數", transcript)
         self.assertIn("2026-12-25", transcript)
         self.assertIn("當天沒有已登記的考試", transcript)
-        with patch.object(calc_and_storage, "DATA_FILE", os.path.join(self.temporary_directory.name, "demo.json")):
-            saved = calc_and_storage.load_data()["users"][self.user_id]["courses"]["統計學"]
+        with patch.object(calc_and_storage, "DATA_FILE", os.path.join(self.temporary_directory.name, "demo", "users.json")):
+            saved = calc_and_storage.load_user_data(self.user_id)["courses"]["統計學"]
         self.assertEqual(saved["events"], [{"name": "期中考", "date": "2026-12-25"}])
 
 
     def test_pending_grading_does_not_enter_formal_course_until_confirmation(self):
         preview = self.send("配分 統計學 作業20 期中考30 期末考40 出席10")
         self.assertIn("配分預覽", preview)
-        stored_user = calc_and_storage.load_data()["users"][self.user_id]
+        stored_user = calc_and_storage.load_user_data(self.user_id)
         self.assertNotIn("統計學", stored_user["courses"])
         self.assertEqual(stored_user["pending"]["type"], "grading")
 
         self.send("確認")
-        self.assertIn("統計學", calc_and_storage.load_data()["users"][self.user_id]["courses"])
+        self.assertIn("統計學", calc_and_storage.load_user_data(self.user_id)["courses"])
 
 
     def test_trial_requires_explicit_target_and_assumption_labels(self):
