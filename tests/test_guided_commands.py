@@ -263,7 +263,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
             {"作業": 100, "加分": 10},
         )
 
-    def test_existing_course_reset_preview_warns_about_all_cleared_data(self):
+    def test_grading_changes_preserve_existing_records(self):
         stored_user = self.user_data()
         course = stored_user["courses"]["統計學"]
         course["grades"]["作業"] = 88
@@ -273,17 +273,26 @@ class TestGuidedGradeCommand(unittest.TestCase):
         calc_and_storage.save_data({"users": {self.user_id: stored_user}})
 
         self.start_grading("統計學")
-        self.add_grading_item("新配分", 100)
+        self.add_grading_item("期末考", 90)
+        self.send("繼續")
+        self.add_grading_item("出席", 10)
+        self.assertIn("作業", self.send("完成"))
+        self.send("取消")
+        self.assertIn("作業", self.send("配分 統計學 期末考100"))
+        self.assertIsNone(self.user_data()["pending"])
+        self.start_grading("統計學")
+        self.add_grading_item("作業", 100)
         preview = self.send("完成")
-        self.assertIn("清除原有成績、考試資料及學習目標", preview)
+        self.assertIn("只更新配分", preview)
         self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
 
         self.send("確認")
-        reset_course = self.user_data()["courses"]["統計學"]
-        self.assertEqual(reset_course["grading"], {"新配分": 100})
-        self.assertEqual(reset_course["grades"], {})
-        self.assertEqual(reset_course["events"], [])
-        self.assertNotIn("target_score", reset_course)
+        original_course["grading"] = {"作業": 100}
+        self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
+        self.assertIn("只更新配分", self.send("配分 統計學 作業40 期末考60"))
+        self.assertIn("配分已更新", self.send("確認"))
+        original_course["grading"] = {"作業": 40, "期末考": 60}
+        self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
 
     def test_cancel_grading_flow_preserves_existing_course(self):
         stored_user = self.user_data()

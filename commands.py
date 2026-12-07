@@ -6,6 +6,15 @@ def set_pending(user_data, pending_data):
     user_data["pending"] = pending_data
 
 
+def _grading_conflict(user_data, course_name, grading):
+    # 移除已有成績的項目會讓總分無法計算，先請使用者補回原項目。
+    course = user_data.get("courses", {}).get(course_name, {})
+    missing = [item for item in course.get("grades", {}) if item not in grading]
+    if missing:
+        return "以下項目已有成績，請在新配分中保留：" + "、".join(missing)
+    return ""
+
+
 def confirm_pending(user_data):
     # 確認目前待辦，並把配分或成績寫入正式課程。
     pending = user_data.get("pending")
@@ -22,13 +31,15 @@ def confirm_pending(user_data):
             return f"待確認的配分無效：{validation_message}"
         courses = user_data.setdefault("courses", {})
 
-        # 重設課程配分時，依規格清除舊成績與考試。
-        courses[course_name] = {
-            "grading": pending["grading"],
-            "grades": {},
-            "events": [],
-        }
-        result = f"課程「{course_name}」的配分已建立。"
+        conflict = _grading_conflict(user_data, course_name, pending["grading"])
+        if conflict:
+            return conflict + "。請輸入「取消」後重新設定。"
+        if course_name in courses:
+            courses[course_name]["grading"] = pending["grading"]
+            result = f"課程「{course_name}」的配分已更新。"
+        else:
+            courses[course_name] = {"grading": pending["grading"], "grades": {}, "events": []}
+            result = f"課程「{course_name}」的配分已建立。"
 
     elif pending_type == "grade":
         course_name = pending.get("course")
@@ -281,6 +292,9 @@ def _advance_grading_flow(user_data, answer):
             return f"{validation_message}\n請輸入「繼續」修改配分項目。"
 
         course_name = flow_data["course"]
+        conflict = _grading_conflict(user_data, course_name, grading)
+        if conflict:
+            return conflict + "。請輸入「繼續」補上項目，或輸入「取消」重新設定。"
         set_pending(
             user_data,
             {
@@ -298,7 +312,7 @@ def _advance_grading_flow(user_data, answer):
             lines.append(validation_message)
         if course_name in user_data["courses"]:
             lines.append(
-                "警告：確認後會重設配分，並清除原有成績、考試資料及學習目標（target_score）。"
+                "確認後只更新配分，原有成績、考試及學習目標都會保留。"
             )
         lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
         return "\n".join(lines)
@@ -777,6 +791,9 @@ def handle_text(user_id, text):
         if not is_valid:
             return validation_message
 
+        conflict = _grading_conflict(user_data, course_name, grading)
+        if conflict:
+            return conflict
         pending_data = {
             "type": "grading",
             "course": course_name,
@@ -791,7 +808,7 @@ def handle_text(user_id, text):
         lines.append(validation_message)
 
         if course_name in user_data["courses"]:
-            lines.append("警告：確認後會清除這門課原有的成績及考試。")
+            lines.append("確認後只更新配分，原有成績、考試及學習目標都會保留。")
 
         lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
         return "\n".join(lines)
