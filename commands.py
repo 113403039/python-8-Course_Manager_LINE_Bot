@@ -319,8 +319,13 @@ def _advance_flow(user_data, answer):
 
 
 def handle_text(user_id, text):
-    # 每次只載入目前 LINE 使用者的 JSON 資料。
-    user_data = calc_and_storage.load_user_data(user_id)
+    # 每次指令都從 JSON 載入資料，並依 LINE user_id 隔離使用者。
+    data = calc_and_storage.load_data()
+    users = data.setdefault("users", {})
+    user_data = users.setdefault(user_id, {"courses": {}, "pending": None})
+    user_data.setdefault("courses", {})
+    user_data.setdefault("pending", None)
+    user_data.setdefault("flow", None)
 
     # split() 同時去除首尾空白，並把連續空白整理成單一分隔符號。
     parts = text.split()
@@ -342,7 +347,7 @@ def handle_text(user_id, text):
             return "請先完成目前問題，或輸入「取消」。"
         result = confirm_pending(user_data)
         if result.startswith("課程「"):
-            calc_and_storage.save_user_data(user_id, user_data)
+            calc_and_storage.save_data(data)
         return result
 
     elif message == "取消":
@@ -350,7 +355,7 @@ def handle_text(user_id, text):
         user_data["flow"] = None
         user_data["pending"] = None
         if had_operation:
-            calc_and_storage.save_user_data(user_id, user_data)
+            calc_and_storage.save_data(data)
             return "已取消，本次資料未儲存。"
         return "目前沒有進行中的操作。"
 
@@ -390,7 +395,7 @@ def handle_text(user_id, text):
         if command in menu_entries or command in fixed_operation_entries:
             return "你正在進行目前的操作，請先完成，或輸入「取消」後再開始其他操作。"
         result = _advance_flow(user_data, message)
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
         return result
 
     if user_data.get("pending") and (
@@ -462,7 +467,7 @@ def handle_text(user_id, text):
             user_data,
             {"type": "target", "course": course_name, "score": target_score},
         )
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
         lines = [
             f"學習目標預覽：課程「{course_name}」",
             f"目標分數：{target_score:g} 分",
@@ -506,7 +511,7 @@ def handle_text(user_id, text):
             "step": "ask_score",
             "data": {},
         }
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
         return "請輸入這次的成績分數，例如 105。"
 
     if message == "開始配分":
@@ -515,7 +520,7 @@ def handle_text(user_id, text):
             "step": "ask_course",
             "data": {},
         }
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
         return "請輸入課程名稱。"
 
     elif command == "考試":
@@ -547,7 +552,7 @@ def handle_text(user_id, text):
             user_data,
             {"type": "event", "course": course_name, "name": exam_name, "date": event_date},
         )
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
         return "\n".join(
             [
                 f"考試日期預覽：課程「{course_name}」",
@@ -778,7 +783,7 @@ def handle_text(user_id, text):
             "grading": grading,
         }
         set_pending(user_data, pending_data)
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
 
         lines = [f"配分預覽：課程「{course_name}」"]
         for item, weight in grading.items():
@@ -838,7 +843,7 @@ def handle_text(user_id, text):
                 "score": score,
             },
         )
-        calc_and_storage.save_user_data(user_id, user_data)
+        calc_and_storage.save_data(data)
 
         return "\n".join(
             [

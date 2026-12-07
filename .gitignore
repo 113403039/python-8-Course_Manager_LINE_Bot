@@ -3,5 +3,3 @@
 .env
 .venv/
 data/users.json
-data/users/
-data/users.json.bak
