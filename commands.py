@@ -319,7 +319,7 @@ def _advance_flow(user_data, answer):
 
 
 def handle_text(user_id, text):
-    # 每次指令都從 JSON 載入資料，並依 LINE user_id 隔離使用者。
+    # 每次只載入目前 LINE 使用者的 JSON 資料。
     user_data = calc_and_storage.load_user_data(user_id)
 
     # split() 同時去除首尾空白，並把連續空白整理成單一分隔符號。

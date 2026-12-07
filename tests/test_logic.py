@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -42,6 +43,24 @@ class TestStorage(unittest.TestCase):
 
             with open(data_file, "r", encoding="utf-8") as file:
                 self.assertIn("統計學", file.read())
+
+    def test_migration_creates_new_storage_directory_and_preserves_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            legacy_file = os.path.join(directory, "project", "data", "users.json")
+            data_file = os.path.join(directory, "persistent", "users.json")
+            data = {"users": {"LINE_USER": {"courses": {"統計學": {}}}}}
+            os.makedirs(os.path.dirname(legacy_file))
+            with open(legacy_file, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False)
+
+            with patch.object(calc_and_storage, "DATA_FILE", data_file):
+                result = calc_and_storage.migrate_legacy_users(legacy_file)
+                self.assertEqual(result, {"users": 1, "courses": 1, "created": 1})
+                self.assertEqual(calc_and_storage.load_user_data("LINE_USER")["courses"], {"統計學": {}})
+                self.assertTrue(calc_and_storage.get_user_path("LINE_USER").is_file())
+
+            self.assertTrue(os.path.isfile(legacy_file))
+            self.assertFalse(os.path.isfile(data_file))
 
     def test_save_data_rejects_invalid_structure(self):
         with self.assertRaises(ValueError):
