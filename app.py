@@ -47,7 +47,7 @@ MESSAGE_QUEUE = Queue()
 # 啟動時檢查環境變數，但不印出金鑰。
 print("========== LINE Bot 設定檢查 ==========")
 print("目前 .env 路徑：", ENV_PATH)
-print("使用者資料目錄：", calc_and_storage.PROJECT_DATA_FILE.parent / "users")
+print("資料檔案路徑：", calc_and_storage.DATA_FILE)
 print(".env 檔案存在：", os.path.isfile(ENV_PATH))
 print("Channel Secret 已載入：", bool(LINE_CHANNEL_SECRET))
 print("Channel Access Token 已載入：", bool(LINE_CHANNEL_ACCESS_TOKEN))

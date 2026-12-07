@@ -1,183 +1,44 @@
-import hashlib
 import json
 from datetime import datetime
 import math
 import os
 import re
 import tempfile
-from pathlib import Path
-from threading import Lock
 
 
-DATA_FILE = Path(__file__).resolve().parent / "data" / "users.json"
-PROJECT_DATA_FILE = DATA_FILE
 if os.name == "nt":
-    _old_data_directory = Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    DATA_DIRECTORY = os.environ.get(
+        "LOCALAPPDATA",
+        os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+    )
 else:
-    _old_data_directory = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-EXTERNAL_LEGACY_FILE = _old_data_directory / "CourseManagerLineBot" / "users.json"
-_user_write_lock = Lock()
+    DATA_DIRECTORY = os.environ.get(
+        "XDG_DATA_HOME",
+        os.path.join(os.path.expanduser("~"), ".local", "share"),
+    )
 
-
-def get_user_path(user_id):
-    # 保留 LINE ID 的原始字串，只以雜湊值命名檔案。
-    if not isinstance(user_id, str) or not user_id.strip():
-        raise ValueError("使用者識別碼必須是非空白字串。")
-    digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
-    return Path(DATA_FILE).parent / "users" / f"{digest}.json"
-
-
-def _validate_user_data(user_data):
-    if not isinstance(user_data, dict) or not isinstance(user_data.get("courses"), dict):
-        raise ValueError("使用者資料格式錯誤，必須包含課程 dict。")
-    for field in ("pending", "flow"):
-        value = user_data.get(field)
-        if value is not None and not isinstance(value, dict):
-            raise ValueError(f"使用者資料的 {field} 必須是 dict 或 null。")
-
-
-def _reject_json_constant(_value):
-    # Python 預設接受 NaN 和 Infinity，這些值不屬於標準 JSON。
-    raise ValueError("JSON 包含無效數值。")
-
-
-def _read_user_file(path):
-    try:
-        user_data = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
-    except ValueError as error:
-        raise ValueError("使用者 JSON 格式損壞，原始檔案已保留。") from error
-    _validate_user_data(user_data)
-    user_data.setdefault("pending", None)
-    user_data.setdefault("flow", None)
-    return user_data
-
-
-def load_user_data(user_id):
-    # 讀取新使用者時只回傳空資料，等到真的有變更才建立檔案。
-    try:
-        return _read_user_file(get_user_path(user_id))
-    except FileNotFoundError:
-        pass
-    _check_legacy_account(user_id)
-    return {"courses": {}, "pending": None, "flow": None}
-
-
-def _write_bytes(path, content, *, replace):
-    # 在同一個目錄寫完並同步暫存檔，再一次發布完整內容。
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
-        temporary_path = Path(file.name)
-        try:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-            file.close()
-            if replace:
-                os.replace(temporary_path, path)
-            else:
-                # 建立硬連結時若目的檔已存在，系統會拒絕覆蓋。
-                os.link(temporary_path, path)
-        finally:
-            file.close()
-            temporary_path.unlink(missing_ok=True)
-
-
-def _user_json(user_data):
-    return json.dumps(user_data, ensure_ascii=False, indent=4, allow_nan=False).encode("utf-8")
-
-
-def save_user_data(user_id, user_data):
-    path = get_user_path(user_id)
-    _validate_user_data(user_data)
-    user_data = {"pending": None, "flow": None, **user_data}
-    content = _user_json(user_data)
-    with _user_write_lock:
-        try:
-            _read_user_file(path)
-        except FileNotFoundError:
-            _check_legacy_account(user_id)
-        _write_bytes(path, content, replace=True)
-
-
-def _read_legacy_users(content):
-    try:
-        legacy = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
-    except ValueError as error:
-        raise ValueError("舊 JSON 格式損壞，原始檔案已保留。") from error
-    if not isinstance(legacy, dict) or not isinstance(legacy.get("users"), dict):
-        raise ValueError('舊 JSON 必須包含 "users" dict。')
-    return legacy["users"]
-
-
-def _check_legacy_account(user_id):
-    # 尚未搬移的舊帳號不能被當作新帳號，以免建立空白紀錄。
-    paths = [Path(DATA_FILE)]
-    if Path(DATA_FILE) == PROJECT_DATA_FILE:
-        paths.append(EXTERNAL_LEGACY_FILE)
-    for path in paths:
-        try:
-            content = path.read_bytes()
-        except FileNotFoundError:
-            continue
-        if user_id in _read_legacy_users(content):
-            raise ValueError("此帳號的舊資料尚未搬移，請先執行資料搬移。")
-
-
-def migrate_legacy_users(source=None):
-    # 先保存來源檔的完整副本。重跑時先核對備份，再繼續搬移。
-    source = Path(DATA_FILE if source is None else source)
-    original = source.read_bytes()
-    backup = source.with_suffix(".json.bak")
-    try:
-        _write_bytes(backup, original, replace=False)
-    except FileExistsError:
-        if backup.read_bytes() != original:
-            raise ValueError("備份與目前的舊 JSON 不同，請先確認來源與備份。")
-
-    legacy_users = _read_legacy_users(original)
-    records = {}
-    for user_id, user_data in legacy_users.items():
-        _validate_user_data(user_data)
-        path = get_user_path(user_id)
-        user_data = {"pending": None, "flow": None, **user_data}
-        records[path] = (user_data, _user_json(user_data))
-
-    with _user_write_lock:
-        # 先檢查既有檔案，讓一般的資料衝突在建立新檔前就能回報。
-        for path, (user_data, _) in records.items():
-            try:
-                existing = _read_user_file(path)
-            except FileNotFoundError:
-                continue
-            if existing != user_data:
-                raise ValueError("既有使用者檔案與舊資料不同，已保留兩份資料。")
-
-        created = 0
-        for path, (_, content) in records.items():
-            try:
-                _write_bytes(path, content, replace=False)
-            except FileExistsError:
-                continue
-            created += 1
-
-        # 逐一重讀來源對應的帳號，排除與本次搬移無關的個別檔案。
-        actual_users = 0
-        actual_courses = 0
-        expected_courses = 0
-        for path, (user_data, _) in records.items():
-            expected_courses += len(user_data["courses"])
-            actual = _read_user_file(path)
-            if actual != user_data:
-                raise ValueError("搬移後的使用者資料與舊資料不同，已保留兩份資料。")
-            actual_users += 1
-            actual_courses += len(actual["courses"])
-        if actual_users != len(legacy_users) or actual_courses != expected_courses:
-            raise ValueError("搬移後的使用者或課程數量不符，已保留舊資料。")
-
-    return {"users": actual_users, "courses": actual_courses, "created": created}
+DEFAULT_DATA_FILE = os.path.join(DATA_DIRECTORY, "CourseManagerLineBot", "users.json")
+DATA_FILE = DEFAULT_DATA_FILE
+LEGACY_DATA_FILE = os.path.join(os.path.dirname(__file__), "data", "users.json")
 
 
 def load_data():
+    # 舊版把資料放在專案資料夾，首次更新時遷移到使用者資料目錄。
+    if (
+        DATA_FILE == DEFAULT_DATA_FILE
+        and not os.path.exists(DATA_FILE)
+        and os.path.isfile(LEGACY_DATA_FILE)
+    ):
+        with open(LEGACY_DATA_FILE, "r", encoding="utf-8") as file:
+            try:
+                data = json.load(file)
+            except json.JSONDecodeError as error:
+                raise ValueError(
+                    "data/users.json 的 JSON 格式損壞，未覆蓋原始資料。"
+                ) from error
+        save_data(data)
+        return data
+
     # 讀取使用者資料；檔案不存在時建立空的 users 結構。
     if not os.path.exists(DATA_FILE):
         data = {"users": {}}
@@ -200,8 +61,26 @@ def save_data(data):
     if not isinstance(data, dict) or not isinstance(data.get("users"), dict):
         raise ValueError('資料格式錯誤：最外層必須包含 "users" dict。')
 
-    content = json.dumps(data, ensure_ascii=False, indent=4).encode("utf-8")
-    _write_bytes(Path(DATA_FILE), content, replace=True)
+    directory = os.path.dirname(DATA_FILE)
+    os.makedirs(directory, exist_ok=True)
+    temporary_path = None
+
+    try:
+        file_descriptor, temporary_path = tempfile.mkstemp(
+            dir=directory,
+            prefix=".users_",
+            suffix=".tmp",
+        )
+        with os.fdopen(file_descriptor, "w", encoding="utf-8") as file:
+            json.dump(data, file, ensure_ascii=False, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+
+        os.replace(temporary_path, DATA_FILE)
+        temporary_path = None
+    finally:
+        if temporary_path is not None and os.path.exists(temporary_path):
+            os.remove(temporary_path)
 
 
 def parse_weights(tokens):
