@@ -65,3 +65,11 @@ python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 `tests/test_app.py` 使用 Flask 測試客戶端與本機測試簽章驗證 Webhook 路由；這不等於真實 LINE 帳號、Webhook URL 或 tunnel 的實機驗收。實機測試需另以手機 LINE 完成，且不可在截圖中曝光金鑰或真實成績。
+
+## 免費雲端部署（sese）
+
+1. 在 [Neon](https://console.neon.tech/signup) 建立免費帳號及專案，從 Connect 複製 PostgreSQL pooled connection string（保留 SSL 參數）。
+2. Render 建立 Free Python Web Service，來源分支選 sese。Build Command 填 `pip install -r requirements.txt`，Start Command 填 `gunicorn --workers 1 --bind 0.0.0.0:$PORT app:app`。
+3. 在 Render Environment Variables 加入 DATABASE_URL、LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN，部署後程式會建立 line_users 資料表。每個帳號各有一筆資料，保留課程及對話進度。
+4. 有舊資料時，先停止舊 Bot，在本機安裝 requirements.txt 套件，將 DATABASE_URL 設在本機 .env。執行 `python import_neon.py "來源路徑"`，來源可為個別使用者檔案目錄或包含 users 物件的舊 JSON。先確認正確來源並備份。重複匯入會核對資料；遇到衝突時整批回復。
+5. 在原 LINE Messaging API channel 設定 https://服務名稱.onrender.com/callback，按 Verify 並啟用 Use webhook。以不同 LINE 帳號核對資料隔離，重新部署後查詢同一門課。免費服務閒置後會休眠，第一次請求可能逾時。
