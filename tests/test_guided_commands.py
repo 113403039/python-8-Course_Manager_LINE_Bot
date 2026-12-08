@@ -470,6 +470,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIn("學期目標：85 分", result)
         self.assertIn("目前已知加權累計：42 分", result)
         self.assertIn("尚未輸入（未計入累計）：期末考", result)
+        self.assertIn("「期末考」占 50%，達標所需分數：86 分", result)
 
     def test_query_target_explicitly_reports_missing_target(self):
         result = self.send("查目標 統計學")

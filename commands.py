@@ -530,6 +530,19 @@ def _handle_text(user_data, text, save):
         lines.append(f"目前已知加權累計：{known_total:g} 分")
         if missing_items:
             lines.append("尚未輸入（未計入累計）：" + "、".join(missing_items))
+        if len(missing_items) == 1 and "target_score" in course:
+            item = missing_items[0]
+            try:
+                required = calc_and_storage.required_score(grading, grades, item, course["target_score"])
+            except ValueError as error:
+                lines.append(f"無法試算：{error}")
+            else:
+                if required == 0:
+                    lines.append(f"目前已達標，「{item}」拿 0 分也能達標。")
+                else:
+                    lines.append(f"「{item}」占 {grading[item]}%，達標所需分數：{required:g} 分。")
+                    if required > 100:
+                        lines.append("若該項滿分為 100 分，需要額外加分才能達標。")
         return "\n".join(lines)
 
     if message == "新增成績":
