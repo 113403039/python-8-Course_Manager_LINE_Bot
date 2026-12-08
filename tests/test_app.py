@@ -49,6 +49,26 @@ class TestLineWebhook(unittest.TestCase):
             ("LOCAL_TEST_USER", "local-test-reply-token", "成績查詢")
         )
 
+    def test_text_reaches_background_reply(self):
+        body = json.dumps({"events": [{
+            "message": {"type": "text", "text": "說明"},
+            "source": {"userId": "test-user"},
+            "replyToken": "test-reply",
+        }]}).encode()
+        import threading
+        replied = threading.Event()
+        with (
+            patch.object(line_app, "LINE_CHANNEL_SECRET", self.secret),
+            patch.object(line_app.commands, "handle_text", return_value="help"),
+            patch.object(line_app, "reply_message", side_effect=lambda *_: replied.set()) as reply,
+        ):
+            response = self.client.post("/callback", data=body, headers={
+                "X-Line-Signature": self.signature_for(body)
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(replied.wait(3))
+            reply.assert_called_once_with("test-reply", "help")
+
     def test_callback_rejects_invalid_signature(self):
         with (
             patch.object(line_app, "LINE_CHANNEL_SECRET", self.secret),

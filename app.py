@@ -41,6 +41,8 @@ LINE_REPLY_API_URL = "https://api.line.me/v2/bot/message/reply"
 
 app = Flask(__name__)
 MESSAGE_QUEUE = Queue()
+_worker = None
+_worker_lock = threading.Lock()
 
 
 # 啟動時檢查環境變數，但不印出金鑰。
@@ -116,7 +118,7 @@ def reply_message(reply_token, message):
         )
 
         response.raise_for_status()
-        print("LINE 訊息回覆成功。")
+        print("LINE 訊息回覆成功。", flush=True)
 
     except requests.RequestException as error:
         print(f"LINE API 回覆失敗：{error}")
@@ -128,7 +130,9 @@ def reply_message(reply_token, message):
 def process_text_message(user_id, reply_token, message_text):
     """在背景處理文字指令並呼叫 LINE 回覆 API。"""
     try:
+        print('開始處理文字指令', flush=True)
         reply_text = commands.handle_text(user_id, message_text)
+        print('文字指令處理完成，送出 LINE 回覆', flush=True)
         reply_message(reply_token, reply_text)
     except Exception as error:
         print(f"處理 LINE 訊息時發生錯誤：{error}")
@@ -145,7 +149,14 @@ def message_worker():
             MESSAGE_QUEUE.task_done()
 
 
-threading.Thread(target=message_worker, daemon=True).start()
+def enqueue_message(user_id, reply_token, message_text):
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=message_worker, daemon=True)
+            _worker.start()
+        MESSAGE_QUEUE.put((user_id, reply_token, message_text))
+
 
 
 # ==========================================
@@ -190,6 +201,7 @@ def callback():
 
         # 只處理文字訊息。
         if message_data.get("type") != "text":
+            print("略過事件類型：", event.get("type"), message_data.get("type"), flush=True)
             continue
 
         source = event.get("source", {})
@@ -207,7 +219,8 @@ def callback():
 
         # 先讓 LINE 收到 Webhook 成功回應，再依序於背景處理訊息。
         # LINE 的 Webhook 回應期限較短，避免等待回覆 API 的網路延遲。
-        MESSAGE_QUEUE.put((user_id, reply_token, message_text))
+        print('收到可回覆的文字事件', flush=True)
+        enqueue_message(user_id, reply_token, message_text)
 
     return "OK", 200
 
