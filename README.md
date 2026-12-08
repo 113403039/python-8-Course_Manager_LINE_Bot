@@ -52,7 +52,7 @@ Rich Menu 需在 LINE Official Account Manager 建立及發布；本專案只處
 - `開始配分`：逐步輸入課程與評分項目，完成預覽後以 `確認` 儲存。
 - `新增成績`：依序輸入分數、課程與評分項目，預覽後確認。
 - `成績查詢`：列出課程及 `查成績 課程名稱`、`總成績 課程名稱` 的查詢格式。
-- `考試資訊`：列出所有有效考試日期。
+- `考試資訊`：列出從台灣今天開始最近三場考試，可點「看全部」翻頁。
 - `設目標 課程名稱 分數`、`查目標 課程名稱`：設定或查詢學期目標。
 - `取消`：放棄目前操作；原有固定文字指令仍可使用，輸入 `說明` 查看格式。
 
@@ -73,3 +73,11 @@ python -m unittest discover -s tests -p "test_*.py" -v
 3. 在 Render Environment Variables 加入 DATABASE_URL、LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN，部署後程式會建立 line_users 資料表。每個帳號各有一筆資料，保留課程及對話進度。
 4. 有舊資料時，先停止舊 Bot，在本機安裝 requirements.txt 套件，將 DATABASE_URL 設在本機 .env。執行 `python import_neon.py "來源路徑"`，來源可為個別使用者檔案目錄或包含 users 物件的舊 JSON。先確認正確來源並備份。重複匯入會核對資料；遇到衝突時整批回復。
 5. 在原 LINE Messaging API channel 設定 https://服務名稱.onrender.com/callback，按 Verify 並啟用 Use webhook。以不同 LINE 帳號核對資料隔離，重新部署後查詢同一門課。免費服務閒置後會休眠，第一次請求可能逾時。
+
+### 雲端收訊、查詢與備份
+
+- 在 LINE Developers 的 Messaging API 開啟「Webhook 重發」。雲端會以 webhookEventId 保存處理紀錄，將課程修改與待傳回覆一起提交，再確認收件。重送相同事件時沿用已算好的回覆。回覆憑證有時效，服務喚醒和網路狀況仍可能影響送達。服務啟動時清除超過七天的事件紀錄。
+- 點「學習目標」後可點課名。只缺一項時直接顯示所需分數；缺多項時點「逐步試算」。若項目名稱含「期末」且只有一個符合，優先反推該項；其他情況可自行選擇。假設分數不寫入正式成績。
+- 「考試資訊」或「近期考試」顯示最近三場。「全部考試」包含過去紀錄，可翻頁。
+- 在本機 sese 目錄安裝 requirements.txt 並在 .env 設定 DATABASE_URL，執行 `python export_neon.py data/neon_backup.json`。每次請指定新檔名，工具會保留已有備份。檔案含所有使用者的課程與操作進度，請私人保存。
+- 還原到 Neon：`python import_neon.py data/neon_backup.json`。有衝突會整批取消。切回本機：先停止本機 Bot、備份既有 data/users.json，再將匯出檔複製為 data/users.json，移除本機 DATABASE_URL，啟動本版程式。匯出檔使用雜湊識別碼，同一 LINE 帳號可繼續使用原紀錄。

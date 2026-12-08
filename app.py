@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from flask import Flask, request
 
 import commands
+import neon_storage
 
 
 # ==========================================
@@ -49,7 +50,6 @@ _worker_lock = threading.Lock()
 print("========== LINE Bot 設定檢查 ==========")
 print("目前 .env 路徑：", ENV_PATH)
 if os.getenv("DATABASE_URL"):
-    import neon_storage
     neon_storage.initialize()
     print("使用者資料庫：PostgreSQL")
 elif os.getenv("RENDER"):
@@ -92,7 +92,7 @@ def reply_message(reply_token, message):
 
     if not LINE_CHANNEL_ACCESS_TOKEN:
         print("錯誤：沒有載入 LINE_CHANNEL_ACCESS_TOKEN")
-        return
+        return False
 
     headers = {
         "Content-Type": "application/json",
@@ -101,12 +101,7 @@ def reply_message(reply_token, message):
 
     payload = {
         "replyToken": reply_token,
-        "messages": [
-            {
-                "type": "text",
-                "text": str(message),
-            }
-        ],
+        "messages": [commands.line_payload(message)],
     }
 
     try:
@@ -119,12 +114,16 @@ def reply_message(reply_token, message):
 
         response.raise_for_status()
         print("LINE 訊息回覆成功。", flush=True)
+        return True
 
     except requests.RequestException as error:
         print(f"LINE API 回覆失敗：{error}")
 
         if error.response is not None:
-            print("LINE API 回應：", error.response.text)
+            print("LINE API 回應：", error.response.status_code, flush=True)
+            if 400 <= error.response.status_code < 500 and error.response.status_code != 429:
+                return False
+        raise
 
 
 def process_text_message(user_id, reply_token, message_text):
@@ -139,23 +138,71 @@ def process_text_message(user_id, reply_token, message_text):
         reply_message(reply_token, "處理訊息時發生錯誤，請稍後再試。")
 
 
+def store_event(event_id, user_id, text, reply_token):
+    """Commit the command and its reply together before acknowledging LINE."""
+    from psycopg.types.json import Json
+    key = neon_storage.user_key(user_id)
+    with neon_storage.user_transaction(key) as db:
+        inserted = db.execute(
+            "INSERT INTO line_events (event_id,user_key,token) VALUES (%s,%s,%s) "
+            "ON CONFLICT DO NOTHING RETURNING event_id", (event_id,key,reply_token)
+        ).fetchone()
+        if inserted:
+            result = commands.handle_stored_text(key, text)
+            db.execute("UPDATE line_events SET reply=%s WHERE event_id=%s",
+                       (Json(commands.line_payload(result)),event_id))
+        else:
+            # A redelivery provides another opportunity to use an unused reply token.
+            db.execute("UPDATE line_events SET token=%s,received_at=now(),status='pending' "
+                       "WHERE event_id=%s AND status <> 'sent'", (reply_token,event_id))
+
+
+def deliver_event(event_id):
+    with neon_storage.connect() as db:
+        row = db.execute("SELECT token,reply,received_at > now() - interval '55 seconds' "
+                         "FROM line_events WHERE event_id=%s AND status='pending' FOR UPDATE",
+                         (event_id,)).fetchone()
+        if row is None:
+            return
+        token, payload, fresh = row
+        delivered = fresh and reply_message(token, payload)
+        db.execute("UPDATE line_events SET status=%s,token=NULL WHERE event_id=%s",
+                   ("sent" if delivered else "failed",event_id))
+
+
+def retry_event(event_id, attempt=0):
+    try:
+        deliver_event(event_id)
+    except Exception as error:
+        print("回覆暫時失敗：", type(error).__name__, flush=True)
+        if attempt < 3:
+            timer = threading.Timer(2 ** attempt, MESSAGE_QUEUE.put, args=((event_id, attempt+1),))
+            timer.daemon = True
+            timer.start()
+
+
 def message_worker():
     """依序處理收到的訊息，避免確認指令和前一筆操作互相競爭。"""
     while True:
-        user_id, reply_token, message_text = MESSAGE_QUEUE.get()
+        job = MESSAGE_QUEUE.get()
         try:
-            process_text_message(user_id, reply_token, message_text)
+            if len(job) == 2:
+                retry_event(*job)
+            else:
+                process_text_message(*job)
+        except Exception as error:
+            print("訊息處理失敗：", type(error).__name__, flush=True)
         finally:
             MESSAGE_QUEUE.task_done()
 
 
-def enqueue_message(user_id, reply_token, message_text):
+def enqueue_message(*job):
     global _worker
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=message_worker, daemon=True)
             _worker.start()
-        MESSAGE_QUEUE.put((user_id, reply_token, message_text))
+        MESSAGE_QUEUE.put(job)
 
 
 
@@ -220,7 +267,14 @@ def callback():
         # 先讓 LINE 收到 Webhook 成功回應，再依序於背景處理訊息。
         # LINE 的 Webhook 回應期限較短，避免等待回覆 API 的網路延遲。
         print('收到可回覆的文字事件', flush=True)
-        enqueue_message(user_id, reply_token, message_text)
+        if os.getenv("DATABASE_URL"):
+            event_id = event.get("webhookEventId")
+            if not event_id:
+                return "Missing webhookEventId", 400
+            store_event(event_id, user_id, message_text, reply_token)
+            enqueue_message(event_id, 0)
+        else:
+            enqueue_message(user_id, reply_token, message_text)
 
     return "OK", 200
 
@@ -228,6 +282,14 @@ def callback():
 # ==========================================
 # 6. 啟動 Flask
 # ==========================================
+
+if os.getenv("DATABASE_URL"):
+    with neon_storage.connect() as db:
+        pending = db.execute("SELECT event_id FROM line_events WHERE status='pending' "
+                             "ORDER BY received_at").fetchall()
+    for (event_id,) in pending:
+        enqueue_message(event_id, 0)
+
 
 if __name__ == "__main__":
 

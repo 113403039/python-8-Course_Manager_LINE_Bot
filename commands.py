@@ -1,4 +1,5 @@
 import os
+from datetime import date, datetime, timedelta, timezone
 
 import calc_and_storage
 import neon_storage
@@ -327,6 +328,8 @@ def _advance_grading_flow(user_data, answer):
 def _advance_flow(user_data, answer):
     """共用 flow 入口，依流程類型分派目前這一步。"""
     flow = user_data.get("flow") or {}
+    if flow.get("type") == "trial":
+        return _trial_answer(user_data, answer)
     if flow.get("type") == "add_grade":
         return _advance_grade_flow(user_data, answer)
     if flow.get("type") == "add_grading":
@@ -339,14 +342,90 @@ def handle_text(user_id, text):
     if os.getenv("DATABASE_URL"):
         key = neon_storage.user_key(user_id)
         with neon_storage.user_transaction(key):
-            user_data = neon_storage.load(key)
-            if user_data is None:
-                user_data = {}
-            return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data))
+            return handle_stored_text(key, text)
 
     data = calc_and_storage.load_data()
-    user_data = data.setdefault("users", {}).setdefault(user_id, {})
+    key = neon_storage.user_key(user_id)
+    if key in data.get("hashed_users", {}):
+        user_data = data["hashed_users"][key]
+    else:
+        user_data = data.setdefault("users", {}).setdefault(user_id, {})
     return _handle_text(user_data, text, lambda: calc_and_storage.save_data(data))
+
+
+def handle_stored_text(key, text):
+    user_data = neon_storage.load(key) or {}
+    return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data))
+
+
+class Choices(str):
+    """Plain text in local mode, tappable message actions in LINE."""
+    def __new__(cls, text, actions):
+        result = super().__new__(cls, text)
+        result.actions = actions
+        return result
+
+
+def line_payload(result):
+    if isinstance(result, dict):
+        return result
+    payload = {"type": "text", "text": str(result)}
+    if isinstance(result, Choices) and result.actions:
+        payload["quickReply"] = {"items": [
+            {"type": "action", "action": {"type": "message", "label": label[:10], "text": cmd}}
+            for label, cmd in result.actions
+        ]}
+    return payload
+
+
+def _page(command, parts, entries, size):
+    try:
+        page = int(parts[1]) if len(parts) == 2 else 1
+    except ValueError:
+        page = 0
+    if len(parts) > 2 or not 1 <= page <= max(1, (len(entries) + size - 1) // size):
+        raise ValueError("頁碼無效，請重新輸入「" + command + "」。")
+    start = (page - 1) * size
+    actions = []
+    if page > 1:
+        actions.append(("上一頁", f"{command} {page-1}"))
+    if start + size < len(entries):
+        actions.append(("下一頁", f"{command} {page+1}"))
+    return entries[start:start+size], actions
+
+
+def _trial_answer(user_data, answer):
+    flow = user_data["flow"]
+    course = user_data["courses"][flow["course"]]
+    missing = [item for item in course["grading"] if item not in course.get("grades", {})]
+    if "item" not in flow:
+        if answer not in missing or not course["grading"][answer]:
+            return "請輸入要反推且配分大於零的項目：" + "、".join(missing)
+        flow["item"] = answer
+    else:
+        try:
+            score = float(answer)
+        except ValueError:
+            return "請輸入預估分數，例如 85。"
+        valid, msg = calc_and_storage.validate_score(score)
+        if not valid:
+            return msg
+        flow["assumptions"][flow["asking"]] = score
+    for item in missing:
+        if item != flow["item"] and item not in flow["assumptions"]:
+            if course["grading"][item] == 0:
+                flow["assumptions"][item] = 0
+                continue
+            flow["asking"] = item
+            return f"你預估「{item}」拿幾分？這個分數只用於試算。"
+    user_data["flow"] = None
+    required = calc_and_storage.required_score(course["grading"], course.get("grades", {}),
+                                               flow["item"], course["target_score"], flow["assumptions"])
+    assumptions = "、".join(f"{k} {v:g} 分" for k,v in flow["assumptions"].items())
+    result = f"假設：{assumptions or '無'}\n學期目標 {course['target_score']:g} 分，「{flow['item']}」所需分數：{required:g} 分。"
+    if required > 100:
+        result += "若滿分為 100 分，需要額外加分。"
+    return result
 
 
 def _handle_text(user_data, text, save):
@@ -413,7 +492,7 @@ def _handle_text(user_data, text, save):
             "開始配分：依序新增評分項目與比例，輸入完成檢查配分後再確認。"
         )
 
-    menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢"}
+    menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢", "近期考試", "全部考試", "引導試算"}
     fixed_operation_entries = {
         "配分", "成績", "考試", "設目標", "查目標", "試算"
     }
@@ -445,30 +524,63 @@ def _handle_text(user_data, text, save):
             return "目前沒有已建立的課程，請先新增配分。"
         return "\n".join(lines)
 
-    if message == "考試資訊":
+    if command in {"考試資訊", "近期考試", "全部考試"}:
         exams = _list_all_exams(user_data)
         if not exams:
             return (
                 "目前沒有已登記考試。\n"
                 "可用「考試 課程名稱 考試名稱 YYYY-MM-DD」新增考試。"
             )
-        lines = ["我的考試資訊"]
-        lines.extend(
-            f"{event['date']}｜{event['course']}｜{event['name']}"
-            for event in exams[:20]
-        )
-        if len(exams) > 20:
-            lines.append(f"尚有 {len(exams) - 20} 筆")
-        return "\n".join(lines)
+        if command == "全部考試":
+            try:
+                visible, actions = _page(command, parts, exams, 20)
+            except ValueError as error:
+                return str(error)
+            lines = ["我的考試資訊"]
+            lines.extend(f"{e['date']}｜{e['course']}｜{e['name']}" for e in visible)
+            if actions:
+                lines.append("翻頁：" + "、".join(cmd for _,cmd in actions))
+            return Choices("\n".join(lines), actions)
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        upcoming = [e for e in exams if e["date"] >= today.isoformat()]
+        lines = ["最近三場考試（台灣時間）"]
+        for exam in upcoming[:3]:
+            days = (date.fromisoformat(exam["date"]) - today).days
+            when = "今天" if days == 0 else f"還有 {days} 天"
+            lines.append(f"{exam['date']}｜{exam['course']}｜{exam['name']}（{when}）")
+        if not upcoming:
+            lines.append("目前沒有即將到來的考試。")
+        lines.append("輸入「全部考試」可查看完整清單。")
+        return Choices("\n".join(lines), [("看全部", "全部考試")])
 
-    if message == "學習目標":
-        return (
-            "學習目標管理\n"
-            "1. 設定目標：設目標 統計學 85\n"
-            "2. 查詢目標：查目標 統計學\n"
-            "3. 目標試算：試算 統計學 目標 85 項目 期末考\n"
-            "如需重新操作，輸入「取消」。"
-        )
+    if command == "學習目標":
+        try:
+            courses, pages = _page(command, parts, list(user_data["courses"]), 10)
+        except ValueError as error:
+            return str(error)
+        lines = ["學習目標管理", "點選課程或輸入「查目標 課名」。"]
+        lines.extend(f"查目標 {name}" for name in courses)
+        lines.extend(["設定範例：設目標 統計學 85", "查詢範例：查目標 統計學",
+                      "試算範例：試算 統計學 目標 85 項目 期末考"])
+        actions = [(name, f"查目標 {name}") for name in courses if len(name) <= 140]
+        return Choices("\n".join(lines), actions + pages)
+
+    if command == "引導試算":
+        name = parts[1] if len(parts) == 2 else ""
+        course = user_data["courses"].get(name, {})
+        if "target_score" not in course:
+            return "請先建立課程並設定學期目標。"
+        items = [k for k,w in course["grading"].items() if w and k not in course.get("grades", {})]
+        if not items:
+            return "目前沒有需要反推的項目。"
+        user_data["flow"] = {"type":"trial", "course":name, "assumptions":{}}
+        finals = [k for k in items if "期末" in k]
+        if len(finals) == 1 or len(items) == 1:
+            result = _trial_answer(user_data, (finals or items)[0])
+        else:
+            result = Choices("你要反推哪個項目？" + "、".join(items), [(k,k) for k in items[:13] if len(k)<=150])
+        save()
+        return result
 
     if command == "設目標":
         usage = "正確格式：設目標 課程名稱 目標分數，例如：設目標 統計學 85"
@@ -530,6 +642,10 @@ def _handle_text(user_data, text, save):
         lines.append(f"目前已知加權累計：{known_total:g} 分")
         if missing_items:
             lines.append("尚未輸入（未計入累計）：" + "、".join(missing_items))
+        if len(missing_items) > 1 and "target_score" in course:
+            cmd = f"引導試算 {course_name}"
+            lines.append(f"點「逐步試算」或輸入「{cmd}」，用預估分數反推目標。")
+            return Choices("\n".join(lines), [("逐步試算", cmd)] if len(cmd)<=150 else [])
         if len(missing_items) == 1 and "target_score" in course:
             item = missing_items[0]
             try:

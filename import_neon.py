@@ -21,7 +21,12 @@ def normalized(data):
 
 def records(source):
     if source.is_file():
-        users = json.loads(source.read_text(encoding='utf-8-sig'))['users']
+        backup = json.loads(source.read_text(encoding='utf-8-sig'))
+        for key, data in backup.get('hashed_users', {}).items():
+            if not re.fullmatch('[0-9a-f]{64}', key):
+                raise ValueError('Invalid hashed user key')
+            yield key, normalized(data)
+        users = backup['users']
         for user_id, data in users.items():
             yield neon_storage.user_key(user_id), normalized(data)
     elif source.is_dir():

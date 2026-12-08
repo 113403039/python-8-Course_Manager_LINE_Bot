@@ -372,7 +372,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         }
         calc_and_storage.save_data(data)
 
-        result = self.send("考試資訊")
+        result = self.send("全部考試")
         lines = result.splitlines()
         self.assertEqual(lines[1:], [
             "2026-12-10｜物理｜期中考",
@@ -402,11 +402,12 @@ class TestGuidedGradeCommand(unittest.TestCase):
         ]
         calc_and_storage.save_data(data)
 
-        result = self.send("考試資訊")
+        result = self.send("全部考試")
         self.assertEqual(len(result.splitlines()), 22)
         self.assertIn("2026-12-20｜統計學｜考試20", result)
         self.assertNotIn("考試21", result)
-        self.assertIn("尚有 2 筆", result)
+        self.assertIn("全部考試 2", result)
+        self.assertIn("考試22", self.send("全部考試 2"))
 
     def test_exam_information_prefers_data_layer_list_function_when_available(self):
         with patch.object(
@@ -417,7 +418,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
             ],
             create=True,
         ) as list_exams:
-            result = self.send("考試資訊")
+            result = self.send("全部考試")
         list_exams.assert_called_once()
         self.assertIn("2026-12-10｜統計學｜期中考", result)
 
@@ -426,6 +427,31 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIn("設目標 統計學 85", result)
         self.assertIn("查目標 統計學", result)
         self.assertIn("試算 統計學 目標 85 項目 期末考", result)
+
+    def test_trial_buttons_and_assumptions_preserve_grades(self):
+        self.send("設目標 統計學 80")
+        self.send("確認")
+        menu = commands.line_payload(self.send("學習目標"))
+        self.assertEqual(menu["quickReply"]["items"][0]["action"]["text"], "查目標 統計學")
+        self.assertIn("逐步試算", self.send("查目標 統計學"))
+        self.assertIn("作業", self.send("引導試算 統計學"))
+        self.assertIn("期中考", self.send("80"))
+        self.assertIn("所需分數：80 分", self.send("80"))
+        self.assertEqual(self.user_data()["courses"]["統計學"]["grades"], {})
+        self.assertIsNone(self.user_data()["flow"])
+
+    def test_upcoming_exams_today_and_three_future_entries(self):
+        from datetime import datetime, timezone
+        data = calc_and_storage.load_data()
+        course = data["users"][self.user_id]["courses"]["統計學"]
+        course["events"] = [{"name":f"考試{i}", "date":f"2026-12-{i:02d}"} for i in range(1,12)]
+        calc_and_storage.save_data(data)
+        with patch.object(commands, "datetime") as clock:
+            clock.now.return_value = datetime(2026,12,8,tzinfo=timezone.utc)
+            result = self.send("考試資訊")
+        self.assertIn("考試8（今天）", result)
+        self.assertIn("考試10（還有 2 天）", result)
+        self.assertNotIn("考試11", result)
 
     def test_grade_query_menu_lists_courses_and_query_commands(self):
         result = self.send("成績查詢")

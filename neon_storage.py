@@ -24,6 +24,14 @@ def initialize():
                    "(user_key text PRIMARY KEY, user_data json NOT NULL)")
 
 
+        db.execute("""CREATE TABLE IF NOT EXISTS line_events (
+            event_id text PRIMARY KEY, user_key text NOT NULL, reply json,
+            token text, received_at timestamptz NOT NULL DEFAULT now(),
+            status text NOT NULL DEFAULT 'pending'
+        )""")
+        db.execute("DELETE FROM line_events WHERE received_at < now() - interval '7 days'")
+
+
 @contextmanager
 def user_transaction(key):
     with connect() as db:
@@ -32,7 +40,7 @@ def user_transaction(key):
         db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
         token = _active_connection.set(db)
         try:
-            yield
+            yield db
         finally:
             _active_connection.reset(token)
 
