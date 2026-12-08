@@ -66,6 +66,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 `tests/test_app.py` 使用 Flask 測試客戶端與本機測試簽章驗證 Webhook 路由；這不等於真實 LINE 帳號、Webhook URL 或 tunnel 的實機驗收。實機測試需另以手機 LINE 完成，且不可在截圖中曝光金鑰或真實成績。
 
+## 個人 Google 日曆與 LINE 考前提醒
+
+學生可在一對一聊天輸入 `日曆說明`。管理者依序完成 [Google 授權、免費排程和手機驗收](CALENDAR_SETUP.md)。
+
 ## 免費雲端部署（sese）
 
 1. 在 [Neon](https://console.neon.tech/signup) 建立免費帳號及專案，從 Connect 複製 PostgreSQL pooled connection string（保留 SSL 參數）。

@@ -1,6 +1,7 @@
 import os
 from datetime import date, datetime, timedelta, timezone
 
+import exam_calendar
 import calc_and_storage
 import neon_storage
 
@@ -72,6 +73,11 @@ def confirm_pending(user_data):
             return f"待確認的目標無效：{validation_message}"
         course["target_score"] = target_score
         result = f"課程「{course_name}」的學期目標已設定為 {target_score:g} 分。"
+
+    elif pending_type == "exam_change":
+        result = exam_calendar.apply(user_data, pending)
+        if not result.startswith("課程「"):
+            return result
 
     elif pending_type == "event":
         course_name = pending.get("course")
@@ -328,6 +334,12 @@ def _advance_grading_flow(user_data, answer):
 def _advance_flow(user_data, answer):
     """共用 flow 入口，依流程類型分派目前這一步。"""
     flow = user_data.get("flow") or {}
+    if flow.get("type") == "reminder_time":
+        change, result = exam_calendar.preview(flow["parts"] + [answer], user_data)
+        if change:
+            user_data["flow"] = None
+            set_pending(user_data, change)
+        return result
     if flow.get("type") == "trial":
         return _trial_answer(user_data, answer)
     if flow.get("type") == "add_grade":
@@ -448,6 +460,9 @@ def _handle_text(user_data, text, save):
     parts[0] = command
     message = " ".join(parts)
 
+    if message == "日曆說明":
+        return exam_calendar.HELP
+
     if message == "確認":
         if user_data.get("flow"):
             return "請先完成目前問題，或輸入「取消」。"
@@ -467,6 +482,7 @@ def _handle_text(user_data, text, save):
 
     elif message == "說明":
         return (
+            "日曆同步、改期與 LINE 提醒：輸入「日曆說明」。\n"
             "可用指令：\n"
             "1. 配分 課程名稱 項目配分...：建立課程配分\n"
             "   例如：配分 統計學 作業20 期中考30 期末考40 出席10\n"
@@ -494,7 +510,7 @@ def _handle_text(user_data, text, save):
 
     menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢", "近期考試", "全部考試", "引導試算"}
     fixed_operation_entries = {
-        "配分", "成績", "考試", "設目標", "查目標", "試算"
+        "配分", "成績", "考試", "設目標", "查目標", "試算", "考試改期", "取消考試", "提醒", "關閉提醒"
     }
 
     if user_data.get("flow"):
@@ -508,6 +524,22 @@ def _handle_text(user_data, text, save):
         command in menu_entries or command in fixed_operation_entries
     ):
         return "你有待確認的操作，請先輸入「確認」或「取消」後再開始其他操作。"
+
+    if command in {"考試改期", "取消考試", "提醒", "關閉提醒"}:
+        if command == "提醒" and len(parts) == 4:
+            change, result = exam_calendar.preview(parts + ["20:00"], user_data)
+            if change is None:
+                return result
+            user_data["flow"] = {"type":"reminder_time","parts":parts}
+            save()
+            default = user_data.get("last_reminder_time", "20:00")
+            clocks = list(dict.fromkeys([default, "08:00", "20:00"]))
+            return Choices("請點選或輸入提醒時間 HH:MM（台灣時間），例如 19:30。", [(t,t) for t in clocks])
+        change, result = exam_calendar.preview(parts, user_data)
+        if change:
+            set_pending(user_data, change)
+            save()
+        return result
 
     if message == "成績查詢":
         courses = user_data.get("courses", {})

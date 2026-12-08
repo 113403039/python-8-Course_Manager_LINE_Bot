@@ -1,0 +1,11 @@
+{
+  "name": "course-manager-clock",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "TICK_URL": "https://python-8-course-manager-line-bot.onrender.com/internal/calendar/tick" },
+  "d1_databases": [
+    { "binding": "CLOCK", "database_name": "course-manager-clock", "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID" }
+  ]
+}

@@ -24,6 +24,10 @@ def initialize():
                    "(user_key text PRIMARY KEY, user_data json NOT NULL)")
 
 
+        from calendar_store import DDL
+        db.execute(DDL)
+        db.execute("DELETE FROM cal_sent WHERE due < now()-interval '30 days'")
+        db.execute("DELETE FROM cal_grants WHERE expires < now()")
         db.execute("""CREATE TABLE IF NOT EXISTS line_events (
             event_id text PRIMARY KEY, user_key text NOT NULL, reply json,
             token text, received_at timestamptz NOT NULL DEFAULT now(),

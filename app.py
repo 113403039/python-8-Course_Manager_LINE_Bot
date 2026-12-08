@@ -11,6 +11,9 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, request
 
+import calendar_jobs
+import calendar_store
+import google_link
 import commands
 import neon_storage
 
@@ -41,6 +44,8 @@ LINE_REPLY_API_URL = "https://api.line.me/v2/bot/message/reply"
 # ==========================================
 
 app = Flask(__name__)
+app.register_blueprint(google_link.routes)
+app.register_blueprint(calendar_jobs.routes)
 MESSAGE_QUEUE = Queue()
 _worker = None
 _worker_lock = threading.Lock()
@@ -138,23 +143,59 @@ def process_text_message(user_id, reply_token, message_text):
         reply_message(reply_token, "處理訊息時發生錯誤，請稍後再試。")
 
 
-def store_event(event_id, user_id, text, reply_token):
+def store_event(event_id, user_id, text, reply_token, private=True):
     """Commit the command and its reply together before acknowledging LINE."""
     from psycopg.types.json import Json
     key = neon_storage.user_key(user_id)
+    updated = False
     with neon_storage.user_transaction(key) as db:
         inserted = db.execute(
             "INSERT INTO line_events (event_id,user_key,token) VALUES (%s,%s,%s) "
             "ON CONFLICT DO NOTHING RETURNING event_id", (event_id,key,reply_token)
         ).fetchone()
         if inserted:
-            result = commands.handle_stored_text(key, text)
+            parts = text.split()
+            cmd = parts[0] if parts else ""
+            updated = False
+            if cmd in {"連結日曆","確認日曆","解除日曆","日曆狀態","提醒"} and not private:
+                result = "請在與課程管家的一對一聊天室設定個人日曆和提醒。"
+            elif cmd == "連結日曆":
+                result = google_link.start(db,key)
+            elif cmd == "確認日曆" and len(parts)==2:
+                result = google_link.finish(db,key,parts[1])
+                updated = True
+            elif cmd == "解除日曆":
+                db.execute("DELETE FROM cal_grants WHERE owner=%s",(key,))
+                db.execute("UPDATE cal_accounts SET refresh=NULL,subject=NULL,auth_error=false WHERE owner=%s",(key,))
+                result = "已停止同步。Google 日曆上已建立的行程會保留；每場 LINE 提醒可用「關閉提醒 課名 日期」停用。"
+            elif cmd == "日曆狀態":
+                acct=db.execute("SELECT refresh IS NOT NULL,auth_error FROM cal_accounts WHERE owner=%s",(key,)).fetchone()
+                count=db.execute("SELECT count(*) FROM cal_exams WHERE owner=%s AND dirty",(key,)).fetchone()[0]
+                result = ("授權失效，請重新連結。" if acct and acct[1] else
+                          f"已連結，待同步 {count} 筆。" if acct and acct[0] else "尚未連結。請輸入「連結日曆」。")
+            elif cmd == "提醒" and not (os.getenv("CALENDAR_KEY") and os.getenv("CALENDAR_CRON_SECRET") and os.getenv("CLOCK_WORKER_URL")):
+                result = "管理員尚未完成 LINE 提醒排程設定。"
+            else:
+                before=neon_storage.load(key) if text.strip()=="確認" else None
+                pending=(before or {}).get("pending") or {}
+                result = commands.handle_stored_text(key, text)
+                if pending.get("type") in {"event","exam_change"} and str(result).startswith("課程「"):
+                    calendar_store.reconcile(db,key,neon_storage.load(key),user_id)
+                    updated=True
+                    if pending["type"]=="event":
+                        prefix = f"提醒 {pending['course']} {pending['date']}"
+                        actions = [(label, f"{prefix} {days}") for label, days in
+                                   [("前1天","1"), ("前2天","2"), ("前7天","7"), ("考前每天","每天")]
+                                   if len(prefix) < 140]
+                        result = commands.Choices(result + f"\n可選提醒天數，再選時間。也可輸入「{prefix} 1,2 20:00」。", actions)
             db.execute("UPDATE line_events SET reply=%s WHERE event_id=%s",
                        (Json(commands.line_payload(result)),event_id))
         else:
             # A redelivery provides another opportunity to use an unused reply token.
             db.execute("UPDATE line_events SET token=%s,received_at=now(),status='pending' "
                        "WHERE event_id=%s AND status <> 'sent'", (reply_token,event_id))
+
+    return updated
 
 
 def deliver_event(event_id):
@@ -186,7 +227,9 @@ def message_worker():
     while True:
         job = MESSAGE_QUEUE.get()
         try:
-            if len(job) == 2:
+            if job == ("calendar",):
+                calendar_jobs.wake()
+            elif len(job) == 2:
                 retry_event(*job)
             else:
                 process_text_message(*job)
@@ -271,8 +314,10 @@ def callback():
             event_id = event.get("webhookEventId")
             if not event_id:
                 return "Missing webhookEventId", 400
-            store_event(event_id, user_id, message_text, reply_token)
+            updated = store_event(event_id, user_id, message_text, reply_token, source.get("type") == "user")
             enqueue_message(event_id, 0)
+            if updated:
+                enqueue_message("calendar")
         else:
             enqueue_message(user_id, reply_token, message_text)
 
