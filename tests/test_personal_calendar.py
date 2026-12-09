@@ -29,7 +29,7 @@ class ExamRulesTest(unittest.TestCase):
     def test_daily_and_selected_days_use_taipei_clock(self):
         exam = {"name": "期末考", "date": "2027-01-10"}
         user = {"courses": {"數學": {"events": [exam]}}}
-        for mode, count in [("每天", 7), ("1,2,7", 3), ("2", 1)]:
+        for mode, count in [("每天", 7), ("1,2,7", 3), ("1,2,3,4,5,6,7", 7), ("1,2,5", 3), ("5，2，5", 2), ("2", 1)]:
             change, _ = exam_calendar.preview(
                 ["提醒", "數學", exam["date"], mode, "19:37"], user
             )
@@ -40,6 +40,8 @@ class ExamRulesTest(unittest.TestCase):
             self.assertEqual(len(times), count)
             self.assertEqual(times[0].minute, 37)
             self.assertEqual(times[0].astimezone(timezone.utc).hour, 11)
+        for invalid in ("0", "8", "1,8", "1,,5"):
+            self.assertIsNone(exam_calendar.preview(["提醒", "數學", exam["date"], invalid, "13:00"], user)[0])
         self.assertIsNone(
             exam_calendar.preview(["提醒", "數學", exam["date"], "1", "24:00"], user)[0]
         )

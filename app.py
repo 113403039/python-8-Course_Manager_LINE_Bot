@@ -184,10 +184,11 @@ def store_event(event_id, user_id, text, reply_token, private=True):
                     updated=True
                     if pending["type"]=="event":
                         prefix = f"提醒 {pending['course']} {pending['date']}"
-                        actions = [(label, f"{prefix} {days}") for label, days in
-                                   [("前1天","1"), ("前2天","2"), ("前7天","7"), ("考前每天","每天")]
-                                   if len(prefix) < 140]
-                        result = commands.Choices(result + f"\n可選提醒天數，再選時間。也可輸入「{prefix} 1,2 20:00」。", actions)
+                        actions = []
+                        if len(prefix) < 140:
+                            actions = [(f"前{day}天", f"{prefix} {day}") for day in range(1, 8)]
+                            actions.append(("考前每天", f"{prefix} 每天"))
+                        result = commands.Choices(result + f"\n可選提醒天數，再選時間。也可輸入「{prefix} 1,2,5 20:00」。", actions)
             db.execute("UPDATE line_events SET reply=%s WHERE event_id=%s",
                        (Json(commands.line_payload(result)),event_id))
         else:
