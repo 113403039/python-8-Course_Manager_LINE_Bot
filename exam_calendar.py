@@ -15,6 +15,32 @@ HELP = """個人考試與日曆
 日期使用 YYYY-MM-DD，時間為台灣 24 小時制。可單選 1、2、7 或逗號複選；每天代表考前 7 天至前一天。"""
 
 
+def today():
+    return datetime.now(TW).date()
+
+
+def prune_expired(user, cutoff):
+    changed = False
+    for course in user.get("courses", {}).values():
+        if not isinstance(course, dict) or not isinstance(course.get("events"), list):
+            continue
+        events = course["events"]
+        kept = []
+        for event in events:
+            try:
+                day = date.fromisoformat(event["date"])
+            except (ValueError, TypeError, KeyError):
+                kept.append(event)
+                continue
+            if day < cutoff:
+                changed = True
+            else:
+                kept.append(event)
+        if len(kept) != len(events):
+            course["events"] = kept
+    return changed
+
+
 def preview(parts, user):
     cmd = parts[0]
     lengths = {"考試改期": 4, "取消考試": 3, "提醒": 5, "關閉提醒": 3}
@@ -32,6 +58,8 @@ def preview(parts, user):
             new = date.fromisoformat(parts[3]).isoformat()
         except ValueError:
             return None, "請輸入有效的新日期 YYYY-MM-DD。"
+        if new < today().isoformat():
+            return None, "新考試日期請選今天或以後。"
         if new != parts[3] or any(e.get("date") == new for e in events):
             return None, "請使用 YYYY-MM-DD，並選擇該課尚未登記考試的新日期。"
         change["new_date"] = new

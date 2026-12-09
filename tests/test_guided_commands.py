@@ -1,3 +1,4 @@
+from datetime import date
 import os
 import tempfile
 import unittest
@@ -10,6 +11,9 @@ import commands
 
 class TestGuidedGradeCommand(unittest.TestCase):
     def setUp(self):
+        clock = patch("exam_calendar.today", return_value=date(2026, 12, 1))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
         self.data_file = os.path.join(self.temporary_directory.name, "users.json")
@@ -468,13 +472,11 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIsNone(self.user_data()["flow"])
 
     def test_upcoming_exams_today_and_three_future_entries(self):
-        from datetime import datetime, timezone
         data = calc_and_storage.load_data()
         course = data["users"][self.user_id]["courses"]["統計學"]
         course["events"] = [{"name":f"考試{i}", "date":f"2026-12-{i:02d}"} for i in range(1,12)]
         calc_and_storage.save_data(data)
-        with patch.object(commands, "datetime") as clock:
-            clock.now.return_value = datetime(2026,12,8,tzinfo=timezone.utc)
+        with patch("exam_calendar.today", return_value=date(2026, 12, 8)):
             result = self.send("考試資訊")
         self.assertIn("考試8（今天）", result)
         self.assertIn("考試10（還有 2 天）", result)

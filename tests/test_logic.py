@@ -1,3 +1,4 @@
+from datetime import date
 import contextlib
 import io
 import os
@@ -275,6 +276,9 @@ class TestGradeCalculations(unittest.TestCase):
 
 class TestGradeCommands(unittest.TestCase):
     def setUp(self):
+        clock = patch("exam_calendar.today", return_value=date(2026, 12, 1))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
         data_file = os.path.join(self.temporary_directory.name, "users.json")

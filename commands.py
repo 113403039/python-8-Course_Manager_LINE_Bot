@@ -1,5 +1,5 @@
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 import exam_calendar
 import calc_and_storage
@@ -408,11 +408,15 @@ def handle_text(user_id, text):
         user_data = data["hashed_users"][key]
     else:
         user_data = data.setdefault("users", {}).setdefault(user_id, {})
+    if exam_calendar.prune_expired(user_data, exam_calendar.today()):
+        calc_and_storage.save_data(data)
     return _handle_text(user_data, text, lambda: calc_and_storage.save_data(data))
 
 
 def handle_stored_text(key, text):
+    import calendar_store
     user_data = neon_storage.load(key) or {}
+    calendar_store.expire_user(key, user_data, exam_calendar.today())
     return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data))
 
 
@@ -508,6 +512,13 @@ def _handle_text(user_data, text, save):
     if message == "確認":
         if user_data.get("flow"):
             return "請先完成目前問題，或輸入「取消」。"
+        pending = user_data.get("pending") or {}
+        if pending.get("type") in {"event", "exam_change"}:
+            cutoff = exam_calendar.today().isoformat()
+            if any(pending.get(field, cutoff) < cutoff for field in ("date", "new_date")):
+                user_data["pending"] = None
+                save()
+                return "這筆待確認操作的考試日期已過，已取消操作。"
         result = confirm_pending(user_data)
         if result.startswith("課程「"):
             save()
@@ -611,7 +622,7 @@ def _handle_text(user_data, text, save):
             if actions:
                 lines.append("翻頁：" + "、".join(cmd for _,cmd in actions))
             return Choices("\n".join(lines), actions)
-        today = datetime.now(timezone(timedelta(hours=8))).date()
+        today = exam_calendar.today()
         upcoming = [e for e in exams if e["date"] >= today.isoformat()]
         lines = ["最近三場考試（台灣時間）"]
         for exam in upcoming[:3]:
@@ -761,6 +772,8 @@ def _handle_text(user_data, text, save):
         is_valid, date_message = calc_and_storage.valid_date(event_date)
         if not is_valid:
             return f"{date_message}\n{usage}"
+        if event_date < exam_calendar.today().isoformat():
+            return "考試日期請選今天或以後。"
         course = user_data["courses"].get(course_name)
         if course is None:
             return f"找不到課程「{course_name}」。請先建立課程配分。"
