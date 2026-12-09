@@ -1,0 +1,6 @@
+Flask>=3,<4
+requests>=2,<3
+python-dotenv>=1,<2
+gunicorn>=23,<30
+psycopg[binary]>=3.2,<4
+cryptography>=45

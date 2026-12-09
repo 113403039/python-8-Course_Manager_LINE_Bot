@@ -43,6 +43,33 @@ class TestGuidedGradeCommand(unittest.TestCase):
     def user_data(self, user_id=None):
         return calc_and_storage.load_data()["users"][user_id or self.user_id]
 
+    def test_delete_course_confirm_cancel_and_user_isolation(self):
+        self.send("配分 統計學 期末100", "other")
+        self.send("確認", "other")
+        self.send("成績 統計學 作業 90")
+        self.send("確認")
+        self.send("考試 統計學 小考 2027-06-10")
+        self.send("確認")
+        self.assertIn("找不到", self.send("刪除課程 不存在"))
+        self.assertIn("成績 1 筆，考試 1 場", self.send("刪除課程 統計學"))
+        self.send("取消")
+        self.assertIn("小考", self.send("全部考試"))
+        self.send("刪除課程 統計學")
+        self.assertIn("已刪除", self.send("確認"))
+        self.assertNotIn("統計學", self.user_data()["courses"])
+        self.assertNotIn("小考", self.send("全部考試"))
+        self.assertIn("統計學", self.user_data("other")["courses"])
+
+    def test_unknown_command_shows_full_help_and_preserves_pending(self):
+        self.send("刪除課程 統計學")
+        before = self.user_data()
+        help_text = self.send("說明")
+        result = self.send("刪除 統計學")
+        self.assertEqual(result, "無法辨識這個指令。\n" + help_text)
+        for command in ("刪除課程 課名", "關閉提醒 課名 日期", "確認日曆 確認碼", "引導試算 課名"):
+            self.assertIn(command, result)
+        self.assertEqual(self.user_data(), before)
+
     def start_until_item(self, score="85"):
         self.send("新增成績")
         self.send(score)
@@ -263,7 +290,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
             {"作業": 100, "加分": 10},
         )
 
-    def test_existing_course_reset_preview_warns_about_all_cleared_data(self):
+    def test_grading_changes_preserve_existing_records(self):
         stored_user = self.user_data()
         course = stored_user["courses"]["統計學"]
         course["grades"]["作業"] = 88
@@ -273,17 +300,26 @@ class TestGuidedGradeCommand(unittest.TestCase):
         calc_and_storage.save_data({"users": {self.user_id: stored_user}})
 
         self.start_grading("統計學")
-        self.add_grading_item("新配分", 100)
+        self.add_grading_item("期末考", 90)
+        self.send("繼續")
+        self.add_grading_item("出席", 10)
+        self.assertIn("作業", self.send("完成"))
+        self.send("取消")
+        self.assertIn("作業", self.send("配分 統計學 期末考100"))
+        self.assertIsNone(self.user_data()["pending"])
+        self.start_grading("統計學")
+        self.add_grading_item("作業", 100)
         preview = self.send("完成")
-        self.assertIn("清除原有成績、考試資料及學習目標", preview)
+        self.assertIn("只更新配分", preview)
         self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
 
         self.send("確認")
-        reset_course = self.user_data()["courses"]["統計學"]
-        self.assertEqual(reset_course["grading"], {"新配分": 100})
-        self.assertEqual(reset_course["grades"], {})
-        self.assertEqual(reset_course["events"], [])
-        self.assertNotIn("target_score", reset_course)
+        original_course["grading"] = {"作業": 100}
+        self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
+        self.assertIn("只更新配分", self.send("配分 統計學 作業40 期末考60"))
+        self.assertIn("配分已更新", self.send("確認"))
+        original_course["grading"] = {"作業": 40, "期末考": 60}
+        self.assertEqual(self.user_data()["courses"]["統計學"], original_course)
 
     def test_cancel_grading_flow_preserves_existing_course(self):
         stored_user = self.user_data()
@@ -363,7 +399,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         }
         calc_and_storage.save_data(data)
 
-        result = self.send("考試資訊")
+        result = self.send("全部考試")
         lines = result.splitlines()
         self.assertEqual(lines[1:], [
             "2026-12-10｜物理｜期中考",
@@ -393,11 +429,12 @@ class TestGuidedGradeCommand(unittest.TestCase):
         ]
         calc_and_storage.save_data(data)
 
-        result = self.send("考試資訊")
+        result = self.send("全部考試")
         self.assertEqual(len(result.splitlines()), 22)
         self.assertIn("2026-12-20｜統計學｜考試20", result)
         self.assertNotIn("考試21", result)
-        self.assertIn("尚有 2 筆", result)
+        self.assertIn("全部考試 2", result)
+        self.assertIn("考試22", self.send("全部考試 2"))
 
     def test_exam_information_prefers_data_layer_list_function_when_available(self):
         with patch.object(
@@ -408,7 +445,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
             ],
             create=True,
         ) as list_exams:
-            result = self.send("考試資訊")
+            result = self.send("全部考試")
         list_exams.assert_called_once()
         self.assertIn("2026-12-10｜統計學｜期中考", result)
 
@@ -417,6 +454,31 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIn("設目標 統計學 85", result)
         self.assertIn("查目標 統計學", result)
         self.assertIn("試算 統計學 目標 85 項目 期末考", result)
+
+    def test_trial_buttons_and_assumptions_preserve_grades(self):
+        self.send("設目標 統計學 80")
+        self.send("確認")
+        menu = commands.line_payload(self.send("學習目標"))
+        self.assertEqual(menu["quickReply"]["items"][0]["action"]["text"], "查目標 統計學")
+        self.assertIn("逐步試算", self.send("查目標 統計學"))
+        self.assertIn("作業", self.send("引導試算 統計學"))
+        self.assertIn("期中考", self.send("80"))
+        self.assertIn("所需分數：80 分", self.send("80"))
+        self.assertEqual(self.user_data()["courses"]["統計學"]["grades"], {})
+        self.assertIsNone(self.user_data()["flow"])
+
+    def test_upcoming_exams_today_and_three_future_entries(self):
+        from datetime import datetime, timezone
+        data = calc_and_storage.load_data()
+        course = data["users"][self.user_id]["courses"]["統計學"]
+        course["events"] = [{"name":f"考試{i}", "date":f"2026-12-{i:02d}"} for i in range(1,12)]
+        calc_and_storage.save_data(data)
+        with patch.object(commands, "datetime") as clock:
+            clock.now.return_value = datetime(2026,12,8,tzinfo=timezone.utc)
+            result = self.send("考試資訊")
+        self.assertIn("考試8（今天）", result)
+        self.assertIn("考試10（還有 2 天）", result)
+        self.assertNotIn("考試11", result)
 
     def test_grade_query_menu_lists_courses_and_query_commands(self):
         result = self.send("成績查詢")
@@ -461,6 +523,7 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertIn("學期目標：85 分", result)
         self.assertIn("目前已知加權累計：42 分", result)
         self.assertIn("尚未輸入（未計入累計）：期末考", result)
+        self.assertIn("「期末考」占 50%，達標所需分數：86 分", result)
 
     def test_query_target_explicitly_reports_missing_target(self):
         result = self.send("查目標 統計學")

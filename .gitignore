@@ -3,3 +3,8 @@
 .env
 .venv/
 data/users.json
+
+data/*.json
+scheduler/.wrangler/
+scheduler/node_modules/
+scheduler/.dev.vars

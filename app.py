@@ -11,8 +11,11 @@ import requests
 from dotenv import load_dotenv
 from flask import Flask, request
 
-import calc_and_storage
+import calendar_jobs
+import calendar_store
+import google_link
 import commands
+import neon_storage
 
 
 # ==========================================
@@ -41,13 +44,21 @@ LINE_REPLY_API_URL = "https://api.line.me/v2/bot/message/reply"
 # ==========================================
 
 app = Flask(__name__)
+app.register_blueprint(google_link.routes)
+app.register_blueprint(calendar_jobs.routes)
 MESSAGE_QUEUE = Queue()
+_worker = None
+_worker_lock = threading.Lock()
 
 
 # 啟動時檢查環境變數，但不印出金鑰。
 print("========== LINE Bot 設定檢查 ==========")
 print("目前 .env 路徑：", ENV_PATH)
-print("資料檔案路徑：", calc_and_storage.DATA_FILE)
+if os.getenv("DATABASE_URL"):
+    neon_storage.initialize()
+    print("使用者資料庫：PostgreSQL")
+elif os.getenv("RENDER"):
+    raise RuntimeError("請在 Render 設定 DATABASE_URL。")
 print(".env 檔案存在：", os.path.isfile(ENV_PATH))
 print("Channel Secret 已載入：", bool(LINE_CHANNEL_SECRET))
 print("Channel Access Token 已載入：", bool(LINE_CHANNEL_ACCESS_TOKEN))
@@ -86,7 +97,7 @@ def reply_message(reply_token, message):
 
     if not LINE_CHANNEL_ACCESS_TOKEN:
         print("錯誤：沒有載入 LINE_CHANNEL_ACCESS_TOKEN")
-        return
+        return False
 
     headers = {
         "Content-Type": "application/json",
@@ -95,12 +106,7 @@ def reply_message(reply_token, message):
 
     payload = {
         "replyToken": reply_token,
-        "messages": [
-            {
-                "type": "text",
-                "text": str(message),
-            }
-        ],
+        "messages": [commands.line_payload(message)],
     }
 
     try:
@@ -112,36 +118,135 @@ def reply_message(reply_token, message):
         )
 
         response.raise_for_status()
-        print("LINE 訊息回覆成功。")
+        print("LINE 訊息回覆成功。", flush=True)
+        return True
 
     except requests.RequestException as error:
         print(f"LINE API 回覆失敗：{error}")
 
         if error.response is not None:
-            print("LINE API 回應：", error.response.text)
+            print("LINE API 回應：", error.response.status_code, flush=True)
+            if 400 <= error.response.status_code < 500 and error.response.status_code != 429:
+                return False
+        raise
 
 
 def process_text_message(user_id, reply_token, message_text):
     """在背景處理文字指令並呼叫 LINE 回覆 API。"""
     try:
+        print('開始處理文字指令', flush=True)
         reply_text = commands.handle_text(user_id, message_text)
+        print('文字指令處理完成，送出 LINE 回覆', flush=True)
         reply_message(reply_token, reply_text)
     except Exception as error:
         print(f"處理 LINE 訊息時發生錯誤：{error}")
         reply_message(reply_token, "處理訊息時發生錯誤，請稍後再試。")
 
 
+def store_event(event_id, user_id, text, reply_token, private=True):
+    """Commit the command and its reply together before acknowledging LINE."""
+    from psycopg.types.json import Json
+    key = neon_storage.user_key(user_id)
+    updated = False
+    with neon_storage.user_transaction(key) as db:
+        inserted = db.execute(
+            "INSERT INTO line_events (event_id,user_key,token) VALUES (%s,%s,%s) "
+            "ON CONFLICT DO NOTHING RETURNING event_id", (event_id,key,reply_token)
+        ).fetchone()
+        if inserted:
+            parts = text.split()
+            cmd = parts[0] if parts else ""
+            updated = False
+            if cmd in {"連結日曆","確認日曆","解除日曆","日曆狀態","提醒"} and not private:
+                result = "請在與課程管家的一對一聊天室設定個人日曆和提醒。"
+            elif cmd == "連結日曆":
+                result = google_link.start(db,key)
+            elif cmd == "確認日曆" and len(parts)==2:
+                result = google_link.finish(db,key,parts[1])
+                updated = True
+            elif cmd == "解除日曆":
+                db.execute("DELETE FROM cal_grants WHERE owner=%s",(key,))
+                db.execute("UPDATE cal_accounts SET refresh=NULL,subject=NULL,auth_error=false WHERE owner=%s",(key,))
+                result = "已停止同步。Google 日曆上已建立的行程會保留；每場 LINE 提醒可用「關閉提醒 課名 日期」停用。"
+            elif cmd == "日曆狀態":
+                acct=db.execute("SELECT refresh IS NOT NULL,auth_error FROM cal_accounts WHERE owner=%s",(key,)).fetchone()
+                count=db.execute("SELECT count(*) FROM cal_exams WHERE owner=%s AND dirty",(key,)).fetchone()[0]
+                result = ("授權失效，請重新連結。" if acct and acct[1] else
+                          f"已連結，待同步 {count} 筆。" if acct and acct[0] else "尚未連結。請輸入「連結日曆」。")
+            elif cmd == "提醒" and not (os.getenv("CALENDAR_KEY") and os.getenv("CALENDAR_CRON_SECRET") and os.getenv("CLOCK_WORKER_URL")):
+                result = "管理員尚未完成 LINE 提醒排程設定。"
+            else:
+                before=neon_storage.load(key) if text.strip()=="確認" else None
+                pending=(before or {}).get("pending") or {}
+                result = commands.handle_stored_text(key, text)
+                if pending.get("type") in {"event","exam_change","delete_course"} and str(result).startswith("課程「"):
+                    calendar_store.reconcile(db,key,neon_storage.load(key),user_id)
+                    updated=True
+                    if pending["type"]=="event":
+                        prefix = f"提醒 {pending['course']} {pending['date']}"
+                        actions = [(label, f"{prefix} {days}") for label, days in
+                                   [("前1天","1"), ("前2天","2"), ("前7天","7"), ("考前每天","每天")]
+                                   if len(prefix) < 140]
+                        result = commands.Choices(result + f"\n可選提醒天數，再選時間。也可輸入「{prefix} 1,2 20:00」。", actions)
+            db.execute("UPDATE line_events SET reply=%s WHERE event_id=%s",
+                       (Json(commands.line_payload(result)),event_id))
+        else:
+            # A redelivery provides another opportunity to use an unused reply token.
+            db.execute("UPDATE line_events SET token=%s,received_at=now(),status='pending' "
+                       "WHERE event_id=%s AND status <> 'sent'", (reply_token,event_id))
+
+    return updated
+
+
+def deliver_event(event_id):
+    with neon_storage.connect() as db:
+        row = db.execute("SELECT token,reply,received_at > now() - interval '55 seconds' "
+                         "FROM line_events WHERE event_id=%s AND status='pending' FOR UPDATE",
+                         (event_id,)).fetchone()
+        if row is None:
+            return
+        token, payload, fresh = row
+        delivered = fresh and reply_message(token, payload)
+        db.execute("UPDATE line_events SET status=%s,token=NULL WHERE event_id=%s",
+                   ("sent" if delivered else "failed",event_id))
+
+
+def retry_event(event_id, attempt=0):
+    try:
+        deliver_event(event_id)
+    except Exception as error:
+        print("回覆暫時失敗：", type(error).__name__, flush=True)
+        if attempt < 3:
+            timer = threading.Timer(2 ** attempt, MESSAGE_QUEUE.put, args=((event_id, attempt+1),))
+            timer.daemon = True
+            timer.start()
+
+
 def message_worker():
     """依序處理收到的訊息，避免確認指令和前一筆操作互相競爭。"""
     while True:
-        user_id, reply_token, message_text = MESSAGE_QUEUE.get()
+        job = MESSAGE_QUEUE.get()
         try:
-            process_text_message(user_id, reply_token, message_text)
+            if job == ("calendar",):
+                calendar_jobs.wake()
+            elif len(job) == 2:
+                retry_event(*job)
+            else:
+                process_text_message(*job)
+        except Exception as error:
+            print("訊息處理失敗：", type(error).__name__, flush=True)
         finally:
             MESSAGE_QUEUE.task_done()
 
 
-threading.Thread(target=message_worker, daemon=True).start()
+def enqueue_message(*job):
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=message_worker, daemon=True)
+            _worker.start()
+        MESSAGE_QUEUE.put(job)
+
 
 
 # ==========================================
@@ -186,6 +291,7 @@ def callback():
 
         # 只處理文字訊息。
         if message_data.get("type") != "text":
+            print("略過事件類型：", event.get("type"), message_data.get("type"), flush=True)
             continue
 
         source = event.get("source", {})
@@ -203,7 +309,17 @@ def callback():
 
         # 先讓 LINE 收到 Webhook 成功回應，再依序於背景處理訊息。
         # LINE 的 Webhook 回應期限較短，避免等待回覆 API 的網路延遲。
-        MESSAGE_QUEUE.put((user_id, reply_token, message_text))
+        print('收到可回覆的文字事件', flush=True)
+        if os.getenv("DATABASE_URL"):
+            event_id = event.get("webhookEventId")
+            if not event_id:
+                return "Missing webhookEventId", 400
+            updated = store_event(event_id, user_id, message_text, reply_token, source.get("type") == "user")
+            enqueue_message(event_id, 0)
+            if updated:
+                enqueue_message("calendar")
+        else:
+            enqueue_message(user_id, reply_token, message_text)
 
     return "OK", 200
 
@@ -211,6 +327,14 @@ def callback():
 # ==========================================
 # 6. 啟動 Flask
 # ==========================================
+
+if os.getenv("DATABASE_URL"):
+    with neon_storage.connect() as db:
+        pending = db.execute("SELECT event_id FROM line_events WHERE status='pending' "
+                             "ORDER BY received_at").fetchall()
+    for (event_id,) in pending:
+        enqueue_message(event_id, 0)
+
 
 if __name__ == "__main__":
 

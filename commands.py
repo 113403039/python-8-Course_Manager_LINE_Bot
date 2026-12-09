@@ -1,9 +1,62 @@
+import os
+from datetime import date, datetime, timedelta, timezone
+
+import exam_calendar
 import calc_and_storage
+import neon_storage
+
+
+COMMAND_HELP = """可用指令（請一次傳一則，將課名換成你的課程）
+
+【配分與成績】
+1. 配分 課名 項目比例…　例如：配分 統計學 作業30 期末70
+2. 查配分 課名（也可輸入「查詢配分 課名」）
+3. 成績 課名 項目 分數　例如：成績 統計學 作業 85
+4. 查成績 課名
+5. 總成績 課名
+開始配分｜新增成績　依提示逐步輸入
+成績查詢　列出可查成績的課程
+
+【學習目標】
+6. 試算 課名 目標 分數 項目 名稱 [假設 項目 分數 …]
+引導試算 課名　逐步推算需要的分數
+學習目標　查看課程目標選單
+設目標 課名 分數｜查目標 課名
+
+【考試與 LINE 提醒】
+7. 考試 課名 考試名稱 YYYY-MM-DD
+8. 查日期 YYYY-MM-DD　例如：查日期 2026-12-25
+考試資訊｜近期考試　查看最近三場
+全部考試　查看完整清單
+考試改期 課名 原日期 新日期
+取消考試 課名 日期
+提醒 課名 日期 天數 HH:MM
+天數可填 1、2、7，可複選（如 1,2,7），或填「每天」。
+關閉提醒 課名 日期
+
+【個人日曆】
+日曆說明｜日曆狀態｜連結日曆｜解除日曆
+確認日曆 確認碼　完成連結
+
+【課程與操作】
+刪除課程 課名　例如：刪除課程 資料結構
+9. 確認　套用預覽的操作
+10. 取消　放棄目前操作
+說明　查看這份清單"""
 
 
 def set_pending(user_data, pending_data):
     # 將操作暫存在使用者資料中，尚未修改正式課程。
     user_data["pending"] = pending_data
+
+
+def _grading_conflict(user_data, course_name, grading):
+    # 移除已有成績的項目會讓總分無法計算，先請使用者補回原項目。
+    course = user_data.get("courses", {}).get(course_name, {})
+    missing = [item for item in course.get("grades", {}) if item not in grading]
+    if missing:
+        return "以下項目已有成績，請在新配分中保留：" + "、".join(missing)
+    return ""
 
 
 def confirm_pending(user_data):
@@ -22,13 +75,15 @@ def confirm_pending(user_data):
             return f"待確認的配分無效：{validation_message}"
         courses = user_data.setdefault("courses", {})
 
-        # 重設課程配分時，依規格清除舊成績與考試。
-        courses[course_name] = {
-            "grading": pending["grading"],
-            "grades": {},
-            "events": [],
-        }
-        result = f"課程「{course_name}」的配分已建立。"
+        conflict = _grading_conflict(user_data, course_name, pending["grading"])
+        if conflict:
+            return conflict + "。請輸入「取消」後重新設定。"
+        if course_name in courses:
+            courses[course_name]["grading"] = pending["grading"]
+            result = f"課程「{course_name}」的配分已更新。"
+        else:
+            courses[course_name] = {"grading": pending["grading"], "grades": {}, "events": []}
+            result = f"課程「{course_name}」的配分已建立。"
 
     elif pending_type == "grade":
         course_name = pending.get("course")
@@ -57,6 +112,18 @@ def confirm_pending(user_data):
             return f"待確認的目標無效：{validation_message}"
         course["target_score"] = target_score
         result = f"課程「{course_name}」的學期目標已設定為 {target_score:g} 分。"
+
+    elif pending_type == "delete_course":
+        name = pending["course"]
+        if user_data["courses"].pop(name, None) is None:
+            result = f"課程「{name}」已不存在。"
+        else:
+            result = f"課程「{name}」已刪除。"
+
+    elif pending_type == "exam_change":
+        result = exam_calendar.apply(user_data, pending)
+        if not result.startswith("課程「"):
+            return result
 
     elif pending_type == "event":
         course_name = pending.get("course")
@@ -281,6 +348,9 @@ def _advance_grading_flow(user_data, answer):
             return f"{validation_message}\n請輸入「繼續」修改配分項目。"
 
         course_name = flow_data["course"]
+        conflict = _grading_conflict(user_data, course_name, grading)
+        if conflict:
+            return conflict + "。請輸入「繼續」補上項目，或輸入「取消」重新設定。"
         set_pending(
             user_data,
             {
@@ -298,7 +368,7 @@ def _advance_grading_flow(user_data, answer):
             lines.append(validation_message)
         if course_name in user_data["courses"]:
             lines.append(
-                "警告：確認後會重設配分，並清除原有成績、考試資料及學習目標（target_score）。"
+                "確認後只更新配分，原有成績、考試及學習目標都會保留。"
             )
         lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
         return "\n".join(lines)
@@ -310,6 +380,14 @@ def _advance_grading_flow(user_data, answer):
 def _advance_flow(user_data, answer):
     """共用 flow 入口，依流程類型分派目前這一步。"""
     flow = user_data.get("flow") or {}
+    if flow.get("type") == "reminder_time":
+        change, result = exam_calendar.preview(flow["parts"] + [answer], user_data)
+        if change:
+            user_data["flow"] = None
+            set_pending(user_data, change)
+        return result
+    if flow.get("type") == "trial":
+        return _trial_answer(user_data, answer)
     if flow.get("type") == "add_grade":
         return _advance_grade_flow(user_data, answer)
     if flow.get("type") == "add_grading":
@@ -319,10 +397,96 @@ def _advance_flow(user_data, answer):
 
 
 def handle_text(user_id, text):
-    # 每次指令都從 JSON 載入資料，並依 LINE user_id 隔離使用者。
+    if os.getenv("DATABASE_URL"):
+        key = neon_storage.user_key(user_id)
+        with neon_storage.user_transaction(key):
+            return handle_stored_text(key, text)
+
     data = calc_and_storage.load_data()
-    users = data.setdefault("users", {})
-    user_data = users.setdefault(user_id, {"courses": {}, "pending": None})
+    key = neon_storage.user_key(user_id)
+    if key in data.get("hashed_users", {}):
+        user_data = data["hashed_users"][key]
+    else:
+        user_data = data.setdefault("users", {}).setdefault(user_id, {})
+    return _handle_text(user_data, text, lambda: calc_and_storage.save_data(data))
+
+
+def handle_stored_text(key, text):
+    user_data = neon_storage.load(key) or {}
+    return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data))
+
+
+class Choices(str):
+    """Plain text in local mode, tappable message actions in LINE."""
+    def __new__(cls, text, actions):
+        result = super().__new__(cls, text)
+        result.actions = actions
+        return result
+
+
+def line_payload(result):
+    if isinstance(result, dict):
+        return result
+    payload = {"type": "text", "text": str(result)}
+    if isinstance(result, Choices) and result.actions:
+        payload["quickReply"] = {"items": [
+            {"type": "action", "action": {"type": "message", "label": label[:10], "text": cmd}}
+            for label, cmd in result.actions
+        ]}
+    return payload
+
+
+def _page(command, parts, entries, size):
+    try:
+        page = int(parts[1]) if len(parts) == 2 else 1
+    except ValueError:
+        page = 0
+    if len(parts) > 2 or not 1 <= page <= max(1, (len(entries) + size - 1) // size):
+        raise ValueError("頁碼無效，請重新輸入「" + command + "」。")
+    start = (page - 1) * size
+    actions = []
+    if page > 1:
+        actions.append(("上一頁", f"{command} {page-1}"))
+    if start + size < len(entries):
+        actions.append(("下一頁", f"{command} {page+1}"))
+    return entries[start:start+size], actions
+
+
+def _trial_answer(user_data, answer):
+    flow = user_data["flow"]
+    course = user_data["courses"][flow["course"]]
+    missing = [item for item in course["grading"] if item not in course.get("grades", {})]
+    if "item" not in flow:
+        if answer not in missing or not course["grading"][answer]:
+            return "請輸入要反推且配分大於零的項目：" + "、".join(missing)
+        flow["item"] = answer
+    else:
+        try:
+            score = float(answer)
+        except ValueError:
+            return "請輸入預估分數，例如 85。"
+        valid, msg = calc_and_storage.validate_score(score)
+        if not valid:
+            return msg
+        flow["assumptions"][flow["asking"]] = score
+    for item in missing:
+        if item != flow["item"] and item not in flow["assumptions"]:
+            if course["grading"][item] == 0:
+                flow["assumptions"][item] = 0
+                continue
+            flow["asking"] = item
+            return f"你預估「{item}」拿幾分？這個分數只用於試算。"
+    user_data["flow"] = None
+    required = calc_and_storage.required_score(course["grading"], course.get("grades", {}),
+                                               flow["item"], course["target_score"], flow["assumptions"])
+    assumptions = "、".join(f"{k} {v:g} 分" for k,v in flow["assumptions"].items())
+    result = f"假設：{assumptions or '無'}\n學期目標 {course['target_score']:g} 分，「{flow['item']}」所需分數：{required:g} 分。"
+    if required > 100:
+        result += "若滿分為 100 分，需要額外加分。"
+    return result
+
+
+def _handle_text(user_data, text, save):
     user_data.setdefault("courses", {})
     user_data.setdefault("pending", None)
     user_data.setdefault("flow", None)
@@ -330,11 +494,7 @@ def handle_text(user_id, text):
     # split() 同時去除首尾空白，並把連續空白整理成單一分隔符號。
     parts = text.split()
     if not parts:
-        return (
-            "請輸入有效指令，例如：\n"
-            "配分 統計學 作業20 期中考30 期末考40 出席10\n"
-            "查配分 統計學"
-        )
+        return "請輸入有效指令。\n" + COMMAND_HELP
 
     # 常見說法共用既有指令流程，不改變指令功能。
     aliases = {"查詢配分": "查配分"}
@@ -342,12 +502,15 @@ def handle_text(user_id, text):
     parts[0] = command
     message = " ".join(parts)
 
+    if message == "日曆說明":
+        return exam_calendar.HELP
+
     if message == "確認":
         if user_data.get("flow"):
             return "請先完成目前問題，或輸入「取消」。"
         result = confirm_pending(user_data)
         if result.startswith("課程「"):
-            calc_and_storage.save_data(data)
+            save()
         return result
 
     elif message == "取消":
@@ -355,53 +518,66 @@ def handle_text(user_id, text):
         user_data["flow"] = None
         user_data["pending"] = None
         if had_operation:
-            calc_and_storage.save_data(data)
+            save()
             return "已取消，本次資料未儲存。"
         return "目前沒有進行中的操作。"
 
     elif message == "說明":
-        return (
-            "可用指令：\n"
-            "1. 配分 課程名稱 項目配分...：建立課程配分\n"
-            "   例如：配分 統計學 作業20 期中考30 期末考40 出席10\n"
-            "2. 查配分 課程名稱：查看課程配分\n"
-            "   例如：查配分 統計學\n"
-            "3. 成績 課程名稱 項目名稱 分數：輸入成績，待確認\n"
-            "   例如：成績 統計學 期中考 85\n"
-            "4. 查成績 課程名稱：查看已輸入和待輸入成績\n"
-            "   例如：查成績 統計學\n"
-            "5. 總成績 課程名稱：查看加權總分與封頂成績\n"
-            "   例如：總成績 統計學\n"
-            "6. 試算 課程名稱 目標 分數 項目 目標項目 [假設 項目 分數 ...]：試算目標項目所需分數\n"
-            "   例如：試算 統計學 目標 85 項目 期末考 假設 期中考 100 出席 100\n"
-            "7. 考試 課程名稱 考試名稱 YYYY-MM-DD：新增考試日期，待確認\n"
-            "   例如：考試 統計學 期中考 2026-12-25\n"
-            "8. 查日期 YYYY-MM-DD：查詢當日考試\n"
-            "   例如：查日期 2026-12-25\n"
-            "9. 確認：儲存目前待確認的配分、成績或考試\n"
-            "   例如：確認\n"
-            "10. 取消：放棄目前待確認的操作\n"
-            "    例如：取消\n"
-            "新增成績：依序輸入分數、課程名稱及評分項目，最後確認或取消。\n"
-            "開始配分：依序新增評分項目與比例，輸入完成檢查配分後再確認。"
-        )
+        return COMMAND_HELP
 
-    menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢"}
+    menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢", "近期考試", "全部考試", "引導試算"}
     fixed_operation_entries = {
-        "配分", "成績", "考試", "設目標", "查目標", "試算"
+        "刪除課程", "配分", "成績", "考試", "設目標", "查目標", "試算", "考試改期", "取消考試", "提醒", "關閉提醒"
     }
 
     if user_data.get("flow"):
         if command in menu_entries or command in fixed_operation_entries:
             return "你正在進行目前的操作，請先完成，或輸入「取消」後再開始其他操作。"
         result = _advance_flow(user_data, message)
-        calc_and_storage.save_data(data)
+        save()
         return result
 
     if user_data.get("pending") and (
         command in menu_entries or command in fixed_operation_entries
     ):
         return "你有待確認的操作，請先輸入「確認」或「取消」後再開始其他操作。"
+
+    if command == "刪除課程":
+        if len(parts) != 2:
+            return "請輸入「刪除課程 課名」，例如「刪除課程 統計學」。"
+        name = parts[1]
+        course = user_data.get("courses", {}).get(name)
+        if course is None:
+            return f"找不到課程「{name}」。"
+        exams = course.get("events", [])
+        reminders = sum(1 for exam in exams if exam.get("reminder"))
+        target = course.get("target_score")
+        goal = "未設定" if target is None else f"{target:g} 分"
+        set_pending(user_data, {"type": "delete_course", "course": name})
+        save()
+        return (
+            f"刪除課程預覽：「{name}」\n"
+            f"配分 {len(course.get('grading', {}))} 項，成績 {len(course.get('grades', {}))} 筆，"
+            f"考試 {len(exams)} 場（其中 {reminders} 場已設定提醒）。\n"
+            f"學期目標：{goal}。\n"
+            "輸入「確認」刪除以上資料並停止本課提醒，或輸入「取消」保留課程。"
+        )
+
+    if command in {"考試改期", "取消考試", "提醒", "關閉提醒"}:
+        if command == "提醒" and len(parts) == 4:
+            change, result = exam_calendar.preview(parts + ["20:00"], user_data)
+            if change is None:
+                return result
+            user_data["flow"] = {"type":"reminder_time","parts":parts}
+            save()
+            default = user_data.get("last_reminder_time", "20:00")
+            clocks = list(dict.fromkeys([default, "08:00", "20:00"]))
+            return Choices("請點選或輸入提醒時間 HH:MM（台灣時間），例如 19:30。", [(t,t) for t in clocks])
+        change, result = exam_calendar.preview(parts, user_data)
+        if change:
+            set_pending(user_data, change)
+            save()
+        return result
 
     if message == "成績查詢":
         courses = user_data.get("courses", {})
@@ -418,30 +594,63 @@ def handle_text(user_id, text):
             return "目前沒有已建立的課程，請先新增配分。"
         return "\n".join(lines)
 
-    if message == "考試資訊":
+    if command in {"考試資訊", "近期考試", "全部考試"}:
         exams = _list_all_exams(user_data)
         if not exams:
             return (
                 "目前沒有已登記考試。\n"
                 "可用「考試 課程名稱 考試名稱 YYYY-MM-DD」新增考試。"
             )
-        lines = ["我的考試資訊"]
-        lines.extend(
-            f"{event['date']}｜{event['course']}｜{event['name']}"
-            for event in exams[:20]
-        )
-        if len(exams) > 20:
-            lines.append(f"尚有 {len(exams) - 20} 筆")
-        return "\n".join(lines)
+        if command == "全部考試":
+            try:
+                visible, actions = _page(command, parts, exams, 20)
+            except ValueError as error:
+                return str(error)
+            lines = ["我的考試資訊"]
+            lines.extend(f"{e['date']}｜{e['course']}｜{e['name']}" for e in visible)
+            if actions:
+                lines.append("翻頁：" + "、".join(cmd for _,cmd in actions))
+            return Choices("\n".join(lines), actions)
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        upcoming = [e for e in exams if e["date"] >= today.isoformat()]
+        lines = ["最近三場考試（台灣時間）"]
+        for exam in upcoming[:3]:
+            days = (date.fromisoformat(exam["date"]) - today).days
+            when = "今天" if days == 0 else f"還有 {days} 天"
+            lines.append(f"{exam['date']}｜{exam['course']}｜{exam['name']}（{when}）")
+        if not upcoming:
+            lines.append("目前沒有即將到來的考試。")
+        lines.append("輸入「全部考試」可查看完整清單。")
+        return Choices("\n".join(lines), [("看全部", "全部考試")])
 
-    if message == "學習目標":
-        return (
-            "學習目標管理\n"
-            "1. 設定目標：設目標 統計學 85\n"
-            "2. 查詢目標：查目標 統計學\n"
-            "3. 目標試算：試算 統計學 目標 85 項目 期末考\n"
-            "如需重新操作，輸入「取消」。"
-        )
+    if command == "學習目標":
+        try:
+            courses, pages = _page(command, parts, list(user_data["courses"]), 10)
+        except ValueError as error:
+            return str(error)
+        lines = ["學習目標管理", "點選課程或輸入「查目標 課名」。"]
+        lines.extend(f"查目標 {name}" for name in courses)
+        lines.extend(["設定範例：設目標 統計學 85", "查詢範例：查目標 統計學",
+                      "試算範例：試算 統計學 目標 85 項目 期末考"])
+        actions = [(name, f"查目標 {name}") for name in courses if len(name) <= 140]
+        return Choices("\n".join(lines), actions + pages)
+
+    if command == "引導試算":
+        name = parts[1] if len(parts) == 2 else ""
+        course = user_data["courses"].get(name, {})
+        if "target_score" not in course:
+            return "請先建立課程並設定學期目標。"
+        items = [k for k,w in course["grading"].items() if w and k not in course.get("grades", {})]
+        if not items:
+            return "目前沒有需要反推的項目。"
+        user_data["flow"] = {"type":"trial", "course":name, "assumptions":{}}
+        finals = [k for k in items if "期末" in k]
+        if len(finals) == 1 or len(items) == 1:
+            result = _trial_answer(user_data, (finals or items)[0])
+        else:
+            result = Choices("你要反推哪個項目？" + "、".join(items), [(k,k) for k in items[:13] if len(k)<=150])
+        save()
+        return result
 
     if command == "設目標":
         usage = "正確格式：設目標 課程名稱 目標分數，例如：設目標 統計學 85"
@@ -467,7 +676,7 @@ def handle_text(user_id, text):
             user_data,
             {"type": "target", "course": course_name, "score": target_score},
         )
-        calc_and_storage.save_data(data)
+        save()
         lines = [
             f"學習目標預覽：課程「{course_name}」",
             f"目標分數：{target_score:g} 分",
@@ -503,6 +712,23 @@ def handle_text(user_id, text):
         lines.append(f"目前已知加權累計：{known_total:g} 分")
         if missing_items:
             lines.append("尚未輸入（未計入累計）：" + "、".join(missing_items))
+        if len(missing_items) > 1 and "target_score" in course:
+            cmd = f"引導試算 {course_name}"
+            lines.append(f"點「逐步試算」或輸入「{cmd}」，用預估分數反推目標。")
+            return Choices("\n".join(lines), [("逐步試算", cmd)] if len(cmd)<=150 else [])
+        if len(missing_items) == 1 and "target_score" in course:
+            item = missing_items[0]
+            try:
+                required = calc_and_storage.required_score(grading, grades, item, course["target_score"])
+            except ValueError as error:
+                lines.append(f"無法試算：{error}")
+            else:
+                if required == 0:
+                    lines.append(f"目前已達標，「{item}」拿 0 分也能達標。")
+                else:
+                    lines.append(f"「{item}」占 {grading[item]}%，達標所需分數：{required:g} 分。")
+                    if required > 100:
+                        lines.append("若該項滿分為 100 分，需要額外加分才能達標。")
         return "\n".join(lines)
 
     if message == "新增成績":
@@ -511,7 +737,7 @@ def handle_text(user_id, text):
             "step": "ask_score",
             "data": {},
         }
-        calc_and_storage.save_data(data)
+        save()
         return "請輸入這次的成績分數，例如 105。"
 
     if message == "開始配分":
@@ -520,7 +746,7 @@ def handle_text(user_id, text):
             "step": "ask_course",
             "data": {},
         }
-        calc_and_storage.save_data(data)
+        save()
         return "請輸入課程名稱。"
 
     elif command == "考試":
@@ -552,7 +778,7 @@ def handle_text(user_id, text):
             user_data,
             {"type": "event", "course": course_name, "name": exam_name, "date": event_date},
         )
-        calc_and_storage.save_data(data)
+        save()
         return "\n".join(
             [
                 f"考試日期預覽：課程「{course_name}」",
@@ -777,13 +1003,16 @@ def handle_text(user_id, text):
         if not is_valid:
             return validation_message
 
+        conflict = _grading_conflict(user_data, course_name, grading)
+        if conflict:
+            return conflict
         pending_data = {
             "type": "grading",
             "course": course_name,
             "grading": grading,
         }
         set_pending(user_data, pending_data)
-        calc_and_storage.save_data(data)
+        save()
 
         lines = [f"配分預覽：課程「{course_name}」"]
         for item, weight in grading.items():
@@ -791,7 +1020,7 @@ def handle_text(user_id, text):
         lines.append(validation_message)
 
         if course_name in user_data["courses"]:
-            lines.append("警告：確認後會清除這門課原有的成績及考試。")
+            lines.append("確認後只更新配分，原有成績、考試及學習目標都會保留。")
 
         lines.append("請輸入「確認」儲存，或輸入「取消」放棄。")
         return "\n".join(lines)
@@ -843,7 +1072,7 @@ def handle_text(user_id, text):
                 "score": score,
             },
         )
-        calc_and_storage.save_data(data)
+        save()
 
         return "\n".join(
             [
@@ -856,12 +1085,4 @@ def handle_text(user_id, text):
         )
 
     else:
-        return (
-            "無法辨識這個指令。請依照以下格式輸入：\n"
-            "建立配分：配分 課程名稱 項目配分...\n"
-            "輸入成績：成績 課程名稱 項目名稱 分數\n"
-            "查詢成績：查成績 課程名稱\n"
-            "查詢配分：查配分 課程名稱（也可輸入：查詢配分 課程名稱）\n"
-            "例如：配分 統計學 作業20 期中考30 期末考40 出席10；"
-            "成績 統計學 期中考 85"
-        )
+        return "無法辨識這個指令。\n" + COMMAND_HELP

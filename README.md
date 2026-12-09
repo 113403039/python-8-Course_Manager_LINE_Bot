@@ -32,8 +32,6 @@ python app.py
 
 LINE 無法直接連線到一般本機網址。若要讓手機 LINE 收到回覆，還需要啟動 HTTPS tunnel，將 LINE Developers 的 Webhook URL 設為 tunnel 提供的公開 HTTPS `/callback` 網址，並啟用 Webhook。電腦、Flask 和 tunnel 都必須保持運作；關閉 VS Code 不等於關機後仍能使用。
 
-使用者資料預設儲存在 Windows 的 `%LOCALAPPDATA%\CourseManagerLineBot\users.json`（其他平台使用 XDG 使用者資料目錄），不依賴專案工作區。舊版的 `data/users.json` 會在首次啟動時遷移到新位置；啟動日誌會列出實際資料檔路徑。請勿刪除該資料檔，且需自行備份。
-
 ## LINE 六格 Rich Menu
 
 Rich Menu 需在 LINE Official Account Manager 建立及發布；本專案只處理按鈕送來的文字訊息，**不會自動建立或發布選單**。建立六個「傳送文字」動作並對應如下：
@@ -54,7 +52,7 @@ Rich Menu 需在 LINE Official Account Manager 建立及發布；本專案只處
 - `開始配分`：逐步輸入課程與評分項目，完成預覽後以 `確認` 儲存。
 - `新增成績`：依序輸入分數、課程與評分項目，預覽後確認。
 - `成績查詢`：列出課程及 `查成績 課程名稱`、`總成績 課程名稱` 的查詢格式。
-- `考試資訊`：列出所有有效考試日期。
+- `考試資訊`：列出從台灣今天開始最近三場考試，可點「看全部」翻頁。
 - `設目標 課程名稱 分數`、`查目標 課程名稱`：設定或查詢學期目標。
 - `取消`：放棄目前操作；原有固定文字指令仍可使用，輸入 `說明` 查看格式。
 
@@ -67,3 +65,23 @@ python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 `tests/test_app.py` 使用 Flask 測試客戶端與本機測試簽章驗證 Webhook 路由；這不等於真實 LINE 帳號、Webhook URL 或 tunnel 的實機驗收。實機測試需另以手機 LINE 完成，且不可在截圖中曝光金鑰或真實成績。
+
+## 個人 Google 日曆與 LINE 考前提醒
+
+學生可在一對一聊天輸入 `日曆說明`。管理者依序完成 [Google 授權、免費排程和手機驗收](CALENDAR_SETUP.md)。
+
+## 免費雲端部署（sese）
+
+1. 在 [Neon](https://console.neon.tech/signup) 建立免費帳號及專案，從 Connect 複製 PostgreSQL pooled connection string（保留 SSL 參數）。
+2. Render 建立 Free Python Web Service，來源分支選 sese。Build Command 填 `pip install -r requirements.txt`，Start Command 填 `gunicorn --workers 1 --bind 0.0.0.0:$PORT app:app`。
+3. 在 Render Environment Variables 加入 DATABASE_URL、LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN，部署後程式會建立 line_users 資料表。每個帳號各有一筆資料，保留課程及對話進度。
+4. 有舊資料時，先停止舊 Bot，在本機安裝 requirements.txt 套件，將 DATABASE_URL 設在本機 .env。執行 `python import_neon.py "來源路徑"`，來源可為個別使用者檔案目錄或包含 users 物件的舊 JSON。先確認正確來源並備份。重複匯入會核對資料；遇到衝突時整批回復。
+5. 在原 LINE Messaging API channel 設定 https://服務名稱.onrender.com/callback，按 Verify 並啟用 Use webhook。以不同 LINE 帳號核對資料隔離，重新部署後查詢同一門課。免費服務閒置後會休眠，第一次請求可能逾時。
+
+### 雲端收訊、查詢與備份
+
+- 在 LINE Developers 的 Messaging API 開啟「Webhook 重發」。雲端會以 webhookEventId 保存處理紀錄，將課程修改與待傳回覆一起提交，再確認收件。重送相同事件時沿用已算好的回覆。回覆憑證有時效，服務喚醒和網路狀況仍可能影響送達。服務啟動時清除超過七天的事件紀錄。
+- 點「學習目標」後可點課名。只缺一項時直接顯示所需分數；缺多項時點「逐步試算」。若項目名稱含「期末」且只有一個符合，優先反推該項；其他情況可自行選擇。假設分數不寫入正式成績。
+- 「考試資訊」或「近期考試」顯示最近三場。「全部考試」包含過去紀錄，可翻頁。
+- 在本機 sese 目錄安裝 requirements.txt 並在 .env 設定 DATABASE_URL，執行 `python export_neon.py data/neon_backup.json`。每次請指定新檔名，工具會保留已有備份。檔案含所有使用者的課程與操作進度，請私人保存。
+- 還原到 Neon：`python import_neon.py data/neon_backup.json`。有衝突會整批取消。切回本機：先停止本機 Bot、備份既有 data/users.json，再將匯出檔複製為 data/users.json，移除本機 DATABASE_URL，啟動本版程式。匯出檔使用雜湊識別碼，同一 LINE 帳號可繼續使用原紀錄。
