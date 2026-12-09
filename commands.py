@@ -515,10 +515,12 @@ def _handle_text(user_data, text, save):
         pending = user_data.get("pending") or {}
         if pending.get("type") in {"event", "exam_change"}:
             cutoff = exam_calendar.today().isoformat()
-            if any(pending.get(field, cutoff) < cutoff for field in ("date", "new_date")):
-                user_data["pending"] = None
-                save()
-                return "這筆待確認操作的考試日期已過，已取消操作。"
+            for field in ("date", "new_date"):
+                day = pending.get(field)
+                if day and day < cutoff:
+                    user_data["pending"] = None
+                    save()
+                    return exam_calendar.past_date_message(day)
         result = confirm_pending(user_data)
         if result.startswith("課程「"):
             save()
@@ -773,7 +775,7 @@ def _handle_text(user_data, text, save):
         if not is_valid:
             return f"{date_message}\n{usage}"
         if event_date < exam_calendar.today().isoformat():
-            return "考試日期請選今天或以後。"
+            return exam_calendar.past_date_message(event_date)
         course = user_data["courses"].get(course_name)
         if course is None:
             return f"找不到課程「{course_name}」。請先建立課程配分。"
