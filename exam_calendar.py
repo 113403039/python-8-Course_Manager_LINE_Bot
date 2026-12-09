@@ -44,10 +44,11 @@ def preview(parts, user):
             days = sorted({int(d) for d in days})
         else:
             return None, "提醒天數可填 1、2、7，或用逗號複選；連續七天請填「每天」。"
-        if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", parts[4]):
+        reminder_time = parts[4].replace("：", ":")
+        if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", reminder_time):
             return None, "時間請填台灣時間 00:00 到 23:59，例如 08:30。"
-        change["reminder"] = {"days": days, "time": parts[4]}
-        detail += f"｜考前 {','.join(map(str,days))} 天，{parts[4]} 私訊你。"
+        change["reminder"] = {"days": days, "time": reminder_time}
+        detail += f"｜考前 {','.join(map(str,days))} 天，{reminder_time} 私訊你。"
     return change, f"{cmd}預覽：{detail}\n輸入「確認」套用，或「取消」。"
 
 

@@ -8,6 +8,24 @@ import exam_calendar
 
 
 class ExamRulesTest(unittest.TestCase):
+    def test_reminder_colons_in_guided_and_direct_commands(self):
+        import commands
+
+        for clock in ("15:15", "15：15"):
+            for guided in (True, False):
+                with self.subTest(clock=clock, guided=guided):
+                    exam = {"name": "期末", "date": "2027-01-10"}
+                    user = {"courses": {"數學": {"events": [exam]}}}
+                    command = "提醒 數學 2027-01-10 1"
+                    if guided:
+                        commands._handle_text(user, command, lambda: None)
+                    preview = commands._handle_text(user, clock if guided else f"{command} {clock}", lambda: None)
+                    self.assertIn("15:15", preview)
+                    commands._handle_text(user, "確認", lambda: None)
+                    self.assertEqual(exam["reminder"]["time"], "15:15")
+                    self.assertEqual(exam_calendar.due_times(exam, datetime(2027, 1, 1, tzinfo=exam_calendar.TW)),
+                                     [datetime(2027, 1, 9, 15, 15, tzinfo=exam_calendar.TW)])
+
     def test_daily_and_selected_days_use_taipei_clock(self):
         exam = {"name": "期末考", "date": "2027-01-10"}
         user = {"courses": {"數學": {"events": [exam]}}}
