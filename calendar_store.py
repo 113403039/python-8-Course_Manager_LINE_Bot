@@ -47,6 +47,30 @@ def unseal(value):
     return cipher().decrypt(value.encode()).decode()
 
 
+def expire_user(owner, data, cutoff):
+    # Called under the owner's transaction lock, including the scheduled sweep.
+    if exam_calendar.prune_expired(data, cutoff):
+        with neon_storage.connection() as db:
+            db.execute("DELETE FROM cal_exams WHERE owner=%s AND day<%s AND NOT removed",
+                       (owner, cutoff))
+            # cal_due references cal_exams with ON DELETE CASCADE.
+            neon_storage.save(owner, data)
+
+
+def expire_past_exams():
+    cutoff = exam_calendar.today()
+    # Older course records may have no cal_exams projection yet.
+    with neon_storage.connect() as db:
+        owners = db.execute(
+            """SELECT user_key FROM line_users WHERE jsonb_path_exists(
+                user_data::jsonb, '$.courses.*.events[*].date ? (@ < $day)',
+                jsonb_build_object('day', %s::text))""", (cutoff.isoformat(),)
+        ).fetchall()
+    for (owner,) in owners:
+        with neon_storage.user_transaction(owner):
+            expire_user(owner, neon_storage.load(owner) or {}, cutoff)
+
+
 def reconcile(db, owner, data, user_id=None):
     now = datetime.now(timezone.utc)
     old = {

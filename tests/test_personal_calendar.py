@@ -212,6 +212,31 @@ class CalendarIntegrationTest(unittest.TestCase):
                 )
             self.assertEqual(client.post("/internal/calendar/tick").status_code, 403)
 
+    def test_sweep_expires_only_past_exams_and_their_reminders(self):
+        import calendar_store, neon_storage
+        from cryptography.fernet import Fernet
+        owner = neon_storage.user_key(uuid.uuid4().hex)
+        today = exam_calendar.today()
+        dates = [(today + timedelta(days=n)).isoformat() for n in (-1, 0, 1)]
+        course = {"grades": {"期末": 83}, "grading": {"期末": 100}, "target_score": 80,
+                  "events": [{"name": day, "date": day, "reminder": {"days": [1], "time": "23:59"}}
+                             for day in dates]}
+        with patch.dict(os.environ, DATABASE_URL=os.environ["CALENDAR_TEST_DATABASE"],
+                        CALENDAR_KEY=Fernet.generate_key().decode()):
+            neon_storage.initialize()
+            data = {"courses": {"數學": course}}
+            with neon_storage.user_transaction(owner) as db:
+                calendar_store.reconcile(db, owner, data, "test")
+                expired_id = course["events"][0]["calendar_id"]
+                db.execute("INSERT INTO cal_due VALUES (%s,%s,now())", (owner, expired_id))
+            calendar_store.expire_past_exams()
+            saved = neon_storage.load(owner)["courses"]["數學"]
+            self.assertEqual([e["date"] for e in saved["events"]], dates[1:])
+            for field in ("grades", "grading", "target_score"):
+                self.assertEqual(saved[field], course[field])
+            with neon_storage.connect() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM cal_due WHERE exam=%s", (expired_id,)).fetchone())
+
     def test_delete_course_preserves_other_exam_at_same_time(self):
         from cryptography.fernet import Fernet
         import app, neon_storage

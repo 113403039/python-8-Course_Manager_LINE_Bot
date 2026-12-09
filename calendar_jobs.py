@@ -155,5 +155,6 @@ def tick():
         request.headers.get("Authorization", ""), "Bearer " + secret
     ):
         return "", 403
+    store.expire_past_exams()
     run_one()
     return {"next": next_time()}
