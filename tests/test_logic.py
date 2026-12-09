@@ -483,6 +483,22 @@ class TestGradeCommands(unittest.TestCase):
             [{"name": "期中考", "date": "2026-12-25"}],
         )
 
+    def test_past_exam_warning_and_today_boundary(self):
+        self.create_course()
+        with patch("exam_calendar.today", return_value=date(2026, 12, 9)):
+            for day in ("2026-12-05", "2025-12-31"):
+                reply = self.send(f"考試 統計學 作業 {day}")
+                self.assertIn(f"{day} 已過，請重新確認日期", reply)
+                self.assertIn("沒有待確認", self.send("確認"))
+            self.assertIn("預覽", self.send("考試 統計學 作業 2026-12-09"))
+            self.send("確認")
+            self.assertIn("2026-12-08 已過", self.send("考試改期 統計學 2026-12-09 2026-12-08"))
+            self.assertEqual(self.get_course()["events"][0]["date"], "2026-12-09")
+            self.assertIn("預覽", self.send("考試 統計學 期末 2026-12-10"))
+        with patch("exam_calendar.today", return_value=date(2026, 12, 11)):
+            self.assertIn("2026-12-10 已過，請重新確認日期", self.send("確認"))
+            self.assertIn("沒有待確認", self.send("確認"))
+
     def test_exam_date_rejects_malformed_and_impossible_dates(self):
         self.create_course()
         malformed = self.send("考試 統計學 期中考 2026/12/25")

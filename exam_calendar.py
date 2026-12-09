@@ -19,6 +19,10 @@ def today():
     return datetime.now(TW).date()
 
 
+def past_date_message(day):
+    return f"考試日期 {day} 已過，請重新確認日期，並用今天或以後的日期重新輸入指令。"
+
+
 def prune_expired(user, cutoff):
     changed = False
     for course in user.get("courses", {}).values():
@@ -59,7 +63,7 @@ def preview(parts, user):
         except ValueError:
             return None, "請輸入有效的新日期 YYYY-MM-DD。"
         if new < today().isoformat():
-            return None, "新考試日期請選今天或以後。"
+            return None, past_date_message(new)
         if new != parts[3] or any(e.get("date") == new for e in events):
             return None, "請使用 YYYY-MM-DD，並選擇該課尚未登記考試的新日期。"
         change["new_date"] = new
