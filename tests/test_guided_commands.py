@@ -43,6 +43,23 @@ class TestGuidedGradeCommand(unittest.TestCase):
     def user_data(self, user_id=None):
         return calc_and_storage.load_data()["users"][user_id or self.user_id]
 
+    def test_delete_course_confirm_cancel_and_user_isolation(self):
+        self.send("配分 統計學 期末100", "other")
+        self.send("確認", "other")
+        self.send("成績 統計學 作業 90")
+        self.send("確認")
+        self.send("考試 統計學 小考 2027-06-10")
+        self.send("確認")
+        self.assertIn("找不到", self.send("刪除課程 不存在"))
+        self.assertIn("成績 1 筆，考試 1 場", self.send("刪除課程 統計學"))
+        self.send("取消")
+        self.assertIn("小考", self.send("全部考試"))
+        self.send("刪除課程 統計學")
+        self.assertIn("已刪除", self.send("確認"))
+        self.assertNotIn("統計學", self.user_data()["courses"])
+        self.assertNotIn("小考", self.send("全部考試"))
+        self.assertIn("統計學", self.user_data("other")["courses"])
+
     def start_until_item(self, score="85"):
         self.send("新增成績")
         self.send(score)

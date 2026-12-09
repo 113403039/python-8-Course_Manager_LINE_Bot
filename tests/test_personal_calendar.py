@@ -193,3 +193,32 @@ class CalendarIntegrationTest(unittest.TestCase):
                     one("SELECT count(*) FROM cal_due WHERE owner=%s", (key,))[0], 0
                 )
             self.assertEqual(client.post("/internal/calendar/tick").status_code, 403)
+
+    def test_delete_course_preserves_other_exam_at_same_time(self):
+        from cryptography.fernet import Fernet
+        import app, neon_storage
+
+        owner = "delete-test-" + uuid.uuid4().hex
+        key = neon_storage.user_key(owner)
+        day = datetime.now(timezone.utc).date() + timedelta(days=5)
+        with patch.dict(os.environ, DATABASE_URL=os.environ["CALENDAR_TEST_DATABASE"],
+                        CALENDAR_KEY=Fernet.generate_key().decode(),
+                        CALENDAR_CRON_SECRET="test", CLOCK_WORKER_URL="https://clock.invalid"):
+            neon_storage.initialize()
+
+            def send(text):
+                app.store_event(uuid.uuid4().hex, owner, text, "token")
+
+            for course in ["物理", "數學"]:
+                for command in [f"配分 {course} 期末100", f"考試 {course} 期末 {day}",
+                                f"提醒 {course} {day} 1 08:00"]:
+                    send(command)
+                    send("確認")
+            send("刪除課程 物理")
+            send("確認")
+            with neon_storage.connect() as db:
+                remaining = db.execute(
+                    "SELECT e.course FROM cal_due d JOIN cal_exams e ON d.exam=e.id WHERE d.owner=%s",
+                    (key,),
+                ).fetchall()
+            self.assertEqual(remaining, [("數學",)])

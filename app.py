@@ -179,7 +179,7 @@ def store_event(event_id, user_id, text, reply_token, private=True):
                 before=neon_storage.load(key) if text.strip()=="確認" else None
                 pending=(before or {}).get("pending") or {}
                 result = commands.handle_stored_text(key, text)
-                if pending.get("type") in {"event","exam_change"} and str(result).startswith("課程「"):
+                if pending.get("type") in {"event","exam_change","delete_course"} and str(result).startswith("課程「"):
                     calendar_store.reconcile(db,key,neon_storage.load(key),user_id)
                     updated=True
                     if pending["type"]=="event":

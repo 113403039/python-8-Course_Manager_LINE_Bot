@@ -74,6 +74,13 @@ def confirm_pending(user_data):
         course["target_score"] = target_score
         result = f"課程「{course_name}」的學期目標已設定為 {target_score:g} 分。"
 
+    elif pending_type == "delete_course":
+        name = pending["course"]
+        if user_data["courses"].pop(name, None) is None:
+            result = f"課程「{name}」已不存在。"
+        else:
+            result = f"課程「{name}」已刪除。"
+
     elif pending_type == "exam_change":
         result = exam_calendar.apply(user_data, pending)
         if not result.startswith("課程「"):
@@ -482,6 +489,7 @@ def _handle_text(user_data, text, save):
 
     elif message == "說明":
         return (
+            "刪除課程 課名：預覽後輸入「確認」刪除整門課及其提醒。\n"
             "日曆同步、改期與 LINE 提醒：輸入「日曆說明」。\n"
             "可用指令：\n"
             "1. 配分 課程名稱 項目配分...：建立課程配分\n"
@@ -510,7 +518,7 @@ def _handle_text(user_data, text, save):
 
     menu_entries = {"開始配分", "新增成績", "考試資訊", "學習目標", "成績查詢", "近期考試", "全部考試", "引導試算"}
     fixed_operation_entries = {
-        "配分", "成績", "考試", "設目標", "查目標", "試算", "考試改期", "取消考試", "提醒", "關閉提醒"
+        "刪除課程", "配分", "成績", "考試", "設目標", "查目標", "試算", "考試改期", "取消考試", "提醒", "關閉提醒"
     }
 
     if user_data.get("flow"):
@@ -524,6 +532,27 @@ def _handle_text(user_data, text, save):
         command in menu_entries or command in fixed_operation_entries
     ):
         return "你有待確認的操作，請先輸入「確認」或「取消」後再開始其他操作。"
+
+    if command == "刪除課程":
+        if len(parts) != 2:
+            return "請輸入「刪除課程 課名」，例如「刪除課程 統計學」。"
+        name = parts[1]
+        course = user_data.get("courses", {}).get(name)
+        if course is None:
+            return f"找不到課程「{name}」。"
+        exams = course.get("events", [])
+        reminders = sum(1 for exam in exams if exam.get("reminder"))
+        target = course.get("target_score")
+        goal = "未設定" if target is None else f"{target:g} 分"
+        set_pending(user_data, {"type": "delete_course", "course": name})
+        save()
+        return (
+            f"刪除課程預覽：「{name}」\n"
+            f"配分 {len(course.get('grading', {}))} 項，成績 {len(course.get('grades', {}))} 筆，"
+            f"考試 {len(exams)} 場（其中 {reminders} 場已設定提醒）。\n"
+            f"學期目標：{goal}。\n"
+            "輸入「確認」刪除以上資料並停止本課提醒，或輸入「取消」保留課程。"
+        )
 
     if command in {"考試改期", "取消考試", "提醒", "關閉提醒"}:
         if command == "提醒" and len(parts) == 4:
