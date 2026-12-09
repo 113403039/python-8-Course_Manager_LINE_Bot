@@ -60,6 +60,16 @@ class TestGuidedGradeCommand(unittest.TestCase):
         self.assertNotIn("小考", self.send("全部考試"))
         self.assertIn("統計學", self.user_data("other")["courses"])
 
+    def test_unknown_command_shows_full_help_and_preserves_pending(self):
+        self.send("刪除課程 統計學")
+        before = self.user_data()
+        help_text = self.send("說明")
+        result = self.send("刪除 統計學")
+        self.assertEqual(result, "無法辨識這個指令。\n" + help_text)
+        for command in ("刪除課程 課名", "關閉提醒 課名 日期", "確認日曆 確認碼", "引導試算 課名"):
+            self.assertIn(command, result)
+        self.assertEqual(self.user_data(), before)
+
     def start_until_item(self, score="85"):
         self.send("新增成績")
         self.send(score)
