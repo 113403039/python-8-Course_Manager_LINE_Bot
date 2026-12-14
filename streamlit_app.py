@@ -131,7 +131,35 @@ with tab_notes:
             st.success("筆記已儲存。")
     with neon_storage.connection() as db:
         notes = db.execute("SELECT title, course_name, content, updated_at FROM learning_notes WHERE user_key=%s ORDER BY updated_at DESC", (user_key,)).fetchall()
-    for note_title, note_course, note_content, updated in notes:
+    st.divider()
+    st.subheader("我的筆記庫")
+    total_words = sum(len(str(note_content).replace(" ", "")) for _, _, note_content, _ in notes)
+    stat_a, stat_b, stat_c = st.columns(3)
+    stat_a.metric("筆記總數", len(notes))
+    stat_b.metric("累積字數", total_words)
+    stat_c.metric("最近更新", notes[0][3].strftime("%m/%d") if notes else "尚無")
+
+    note_courses = sorted({note_course for _, note_course, _, _ in notes if note_course})
+    filter_a, filter_b = st.columns([2, 1])
+    with filter_a:
+        note_query = st.text_input("搜尋筆記", placeholder="輸入標題或內容關鍵字…")
+    with filter_b:
+        note_filter = st.selectbox("課程篩選", ["全部課程"] + note_courses)
+
+    visible_notes = []
+    for note in notes:
+        note_title, note_course, note_content, updated = note
+        haystack = f"{note_title} {note_course or ''} {note_content}".casefold()
+        if note_query.strip().casefold() not in haystack:
+            continue
+        if note_filter != "全部課程" and note_course != note_filter:
+            continue
+        visible_notes.append(note)
+
+    st.caption(f"顯示 {len(visible_notes)} / {len(notes)} 筆｜點擊標題查看完整內容")
+    for note_title, note_course, note_content, updated in visible_notes:
         label = f"{note_title}　｜　{note_course or '未指定課程'}　｜　{updated:%Y-%m-%d}"
+        preview = " ".join(str(note_content).split())[:100]
         with st.expander(label, expanded=False):
+            st.caption(preview + ("…" if len(str(note_content)) > 100 else ""))
             st.write(note_content)
