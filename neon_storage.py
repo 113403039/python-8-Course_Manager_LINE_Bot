@@ -34,6 +34,18 @@ def initialize():
             status text NOT NULL DEFAULT 'pending'
         )""")
         db.execute("DELETE FROM line_events WHERE received_at < now() - interval '7 days'")
+        db.execute("""CREATE TABLE IF NOT EXISTS platform_tokens (
+            token_hash text PRIMARY KEY, user_key text NOT NULL,
+            expires_at timestamptz NOT NULL, used_at timestamptz,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS learning_notes (
+            id bigserial PRIMARY KEY, user_key text NOT NULL,
+            course_name text, title text NOT NULL, content text NOT NULL,
+            ai_summary text, created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now()
+        )""")
+        db.execute("DELETE FROM platform_tokens WHERE expires_at < now() - interval '1 day'")
 
 
 @contextmanager

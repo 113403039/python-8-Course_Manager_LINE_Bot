@@ -6,6 +6,7 @@ import calc_and_storage
 import neon_storage
 import pdf_parser
 import gemini_client
+import platform_auth
 
 
 COMMAND_HELP = """可用指令（請一次傳一則，將課名換成你的課程）
@@ -466,14 +467,14 @@ def handle_text(user_id, text):
         user_data = data.setdefault("users", {}).setdefault(user_id, {})
     if exam_calendar.prune_expired(user_data, exam_calendar.today()):
         calc_and_storage.save_data(data)
-    return _handle_text(user_data, text, lambda: calc_and_storage.save_data(data))
+    return _handle_text(user_data, text, lambda: calc_and_storage.save_data(data), key)
 
 
 def handle_stored_text(key, text):
     import calendar_store
     user_data = neon_storage.load(key) or {}
     calendar_store.expire_user(key, user_data, exam_calendar.today())
-    return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data))
+    return _handle_text(user_data, text, lambda: neon_storage.save(key, user_data), key)
 
 
 class Choices(str):
@@ -546,7 +547,7 @@ def _trial_answer(user_data, answer):
     return result
 
 
-def _handle_text(user_data, text, save):
+def _handle_text(user_data, text, save, user_key=None):
     user_data.setdefault("courses", {})
     user_data.setdefault("pending", None)
     user_data.setdefault("flow", None)
@@ -574,6 +575,18 @@ def _handle_text(user_data, text, save):
         except Exception as error:
             return f"AI 分析暫時無法使用：{error}"
         return "AI 課程分析：\n" + analysis
+
+    if command == "學習平台":
+        if not os.getenv("DATABASE_URL"):
+            return "學習平台需要連接 Neon 資料庫，請稍後再試。"
+        try:
+            link = platform_auth.link_for_key(user_key) if user_key else None
+        except Exception as error:
+            print(f"建立學習平台連結失敗：{error}")
+            link = None
+        if not link:
+            return "尚未設定 STREAMLIT_URL，請管理者完成學習平台部署設定。"
+        return "你的個人學習平台（連結 10 分鐘內有效，且只能使用一次）：\n" + link
 
     if message == "日曆說明":
         return exam_calendar.HELP
