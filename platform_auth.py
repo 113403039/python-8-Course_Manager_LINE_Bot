@@ -36,12 +36,19 @@ def link_for(user_id):
 
 
 def link_for_key(key):
-    base = os.getenv("STREAMLIT_URL", "").strip().rstrip("/")
-    if not base:
+    streamlit_base = os.getenv("STREAMLIT_URL", "").strip().rstrip("/")
+    if not streamlit_base:
         return None
     token = secrets.token_urlsafe(32)
     expires = datetime.now(timezone.utc) + timedelta(minutes=10)
     with neon_storage.connection() as db:
         db.execute("INSERT INTO platform_tokens (token_hash, user_key, expires_at) VALUES (%s, %s, %s)",
                    (_hash(token), key, expires))
-    return f"{base}/?token={token}"
+    # Use a path-only URL in LINE.  Some LINE clients can drop query strings
+    # while opening an external link; Flask will redirect this short URL to
+    # Streamlit with the token intact.
+    redirect_base = os.getenv(
+        "PLATFORM_REDIRECT_URL",
+        "https://python-8-course-manager-line-bot.onrender.com/platform",
+    ).strip().rstrip("/")
+    return f"{redirect_base}/{token}"

@@ -9,7 +9,7 @@ import threading
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, request
+from flask import Flask, redirect, request
 
 import calendar_jobs
 import calendar_store
@@ -51,6 +51,15 @@ app.register_blueprint(calendar_jobs.routes)
 MESSAGE_QUEUE = Queue()
 _worker = None
 _worker_lock = threading.Lock()
+
+
+@app.route("/platform/<token>", methods=["GET"])
+def platform_redirect(token):
+    """Redirect a LINE-friendly path URL to the authenticated Streamlit page."""
+    streamlit_base = os.getenv("STREAMLIT_URL", "").strip().rstrip("/")
+    if not streamlit_base or not token:
+        return "學習平台尚未完成設定。", 503
+    return redirect(f"{streamlit_base}/?token={token}", code=302)
 
 
 # 啟動時檢查環境變數，但不印出金鑰。
