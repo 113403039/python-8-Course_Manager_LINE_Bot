@@ -82,10 +82,28 @@ with tab_pdf:
     if preview:
         st.success("解析完成，請確認以下資料")
         st.json(preview)
+        course_choices = ["新增課程"] + list(courses)
+        selected_course = st.selectbox(
+            "要匯入哪一門課？",
+            course_choices,
+            index=0 if preview.get("course_name") not in courses else course_choices.index(preview["course_name"]),
+            help="可選擇既有課程合併資料，或新增一門課。",
+        )
+        if selected_course == "新增課程":
+            import_course_name = st.text_input(
+                "新課程名稱",
+                value=preview.get("course_name", ""),
+                placeholder="例如：資料結構",
+            ).strip()
+        else:
+            import_course_name = selected_course
         if st.button("確認匯入 Neon"):
+            if not import_course_name:
+                st.warning("請先選擇或輸入課程名稱。")
+                st.stop()
             data = neon_storage.load(user_key) or {"courses": {}}
             course = data.setdefault("courses", {}).setdefault(
-                preview["course_name"], {"grading": {}, "grades": {}, "events": []}
+                import_course_name, {"grading": {}, "grades": {}, "events": []}
             )
             course["grading"] = preview["grading"]
             course.setdefault("grades", {})
