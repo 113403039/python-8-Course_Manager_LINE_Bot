@@ -23,7 +23,7 @@ def extract_pdf_text(pdf_bytes):
     return text
 
 
-def parse_syllabus(file_bytes, mime_type="application/pdf"):
+def parse_syllabus(file_bytes, mime_type="application/pdf", course_name_override=""):
     if mime_type == "application/pdf":
         result = gemini_client.extract_syllabus(extract_pdf_text(file_bytes))
     elif mime_type in {"image/png", "image/jpeg", "image/jpg", "image/webp"}:
@@ -32,7 +32,7 @@ def parse_syllabus(file_bytes, mime_type="application/pdf"):
         raise ValueError("不支援的檔案格式")
     if not isinstance(result, dict):
         raise ValueError("課綱解析結果不是物件")
-    course_name = str(result.get("course_name", "")).strip()
+    course_name = str(result.get("course_name", "")).strip() or str(course_name_override).strip()
     if not course_name:
         raise ValueError("找不到課程名稱，請改用文字指令建立課程")
 
