@@ -132,5 +132,6 @@ with tab_notes:
     with neon_storage.connection() as db:
         notes = db.execute("SELECT title, course_name, content, updated_at FROM learning_notes WHERE user_key=%s ORDER BY updated_at DESC", (user_key,)).fetchall()
     for note_title, note_course, note_content, updated in notes:
-        st.markdown(f"**{note_title}**　{note_course or ''}　`{updated:%Y-%m-%d}`")
-        st.write(note_content)
+        label = f"{note_title}　｜　{note_course or '未指定課程'}　｜　{updated:%Y-%m-%d}"
+        with st.expander(label, expanded=False):
+            st.write(note_content)
