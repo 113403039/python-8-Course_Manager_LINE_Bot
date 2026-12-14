@@ -24,10 +24,12 @@ def consume(token):
     if not token:
         return None
     with neon_storage.connection() as db:
-        row = db.execute("SELECT user_key FROM platform_tokens WHERE token_hash=%s AND used_at IS NULL AND expires_at > now() FOR UPDATE", (_hash(token),)).fetchone()
+        # Keep the link usable until expiry.  A first load can fail while
+        # Render is waking up, so consuming it on the first request would
+        # make a valid one-hour link appear prematurely expired.
+        row = db.execute("SELECT user_key FROM platform_tokens WHERE token_hash=%s AND expires_at > now() FOR UPDATE", (_hash(token),)).fetchone()
         if not row:
             return None
-        db.execute("UPDATE platform_tokens SET used_at=now() WHERE token_hash=%s", (_hash(token),))
         return row[0]
 
 
