@@ -360,8 +360,8 @@ def _advance_grading_flow(user_data, answer):
         return "請輸入第一個評分項目名稱，例如 作業。"
 
     if step == "ask_item":
-        if not answer.strip() or any(character.isspace() for character in answer):
-            return "評分項目名稱不可空白或包含空格，請重新輸入。"
+        if not answer.strip():
+            return "評分項目名稱不可空白，請重新輸入。"
         grading = flow_data.setdefault("grading", {})
         if answer in grading:
             return f"評分項目「{answer}」已存在，請輸入不同的項目名稱。"

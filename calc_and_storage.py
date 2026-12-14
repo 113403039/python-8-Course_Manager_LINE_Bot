@@ -96,8 +96,6 @@ def validate_weights(grading):
     for name, weight in grading.items():
         if not isinstance(name, str) or not name.strip():
             return False, "配分項目名稱不可為空。"
-        if any(character.isspace() for character in name):
-            return False, f"「{name}」的配分項目名稱不可包含空白。"
         if isinstance(weight, bool) or not isinstance(weight, int):
             return False, f"「{name}」的配分必須是整數。"
         if weight < 0 or weight > 100:
@@ -153,8 +151,6 @@ def weighted_total(grading, grades):
     for name, weight in grading.items():
         if not isinstance(name, str) or not name.strip():
             raise ValueError("配分項目名稱不可為空。")
-        if any(character.isspace() for character in name):
-            raise ValueError(f"「{name}」的配分項目名稱不可包含空白。")
         if isinstance(weight, bool) or not isinstance(weight, int):
             raise ValueError(f"「{name}」的配分必須是整數。")
         if weight < 0 or weight > 100:
