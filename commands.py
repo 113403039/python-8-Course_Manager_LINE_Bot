@@ -42,6 +42,7 @@ COMMAND_HELP = """可用指令（請一次傳一則，將課名換成你的課�
 確認日曆 確認碼　完成連結
 
 【課程與操作】
+學習平台　取得個人 Streamlit 學習平台網址
 上傳課綱 PDF　由 Gemini 擷取課名與配分，確認後匯入
 AI分析 課名　請 Gemini 用文字說明目前進度
 刪除課程 課名　例如：刪除課程 資料結構
@@ -454,6 +455,14 @@ def _advance_flow(user_data, answer):
 
 
 def handle_text(user_id, text):
+    # 平台入口優先處理，避免使用者正處於其他多輪流程時無法取得網址。
+    if text.strip() == "學習平台":
+        if not os.getenv("DATABASE_URL"):
+            return "學習平台需要連接 Neon 資料庫，請稍後再試。"
+        link = platform_auth.link_for(user_id)
+        if not link:
+            return "尚未設定 STREAMLIT_URL，請管理者完成學習平台部署設定。"
+        return "你的個人學習平台（連結 10 分鐘內有效，且只能使用一次）：\n" + link
     if os.getenv("DATABASE_URL"):
         key = neon_storage.user_key(user_id)
         with neon_storage.user_transaction(key):
