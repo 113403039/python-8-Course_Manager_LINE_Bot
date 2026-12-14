@@ -23,8 +23,13 @@ def extract_pdf_text(pdf_bytes):
     return text
 
 
-def parse_syllabus(pdf_bytes):
-    result = gemini_client.extract_syllabus(extract_pdf_text(pdf_bytes))
+def parse_syllabus(file_bytes, mime_type="application/pdf"):
+    if mime_type == "application/pdf":
+        result = gemini_client.extract_syllabus(extract_pdf_text(file_bytes))
+    elif mime_type in {"image/png", "image/jpeg", "image/jpg", "image/webp"}:
+        result = gemini_client.extract_syllabus_image(file_bytes, mime_type)
+    else:
+        raise ValueError("不支援的檔案格式")
     if not isinstance(result, dict):
         raise ValueError("課綱解析結果不是物件")
     course_name = str(result.get("course_name", "")).strip()

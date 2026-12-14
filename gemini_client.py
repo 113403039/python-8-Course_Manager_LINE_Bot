@@ -6,6 +6,7 @@ stored in user data.  The caller validates the returned JSON before saving it.
 
 import json
 import os
+import base64
 
 import requests
 
@@ -82,6 +83,41 @@ exams 只放文字中明確出現的考試日期，日期統一為 YYYY-MM-DD；
         return json.loads(output)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise ValueError("Gemini 回傳的課綱資料格式無法解析") from error
+
+
+def extract_syllabus_image(image_bytes, mime_type):
+    """Ask Gemini to read a syllabus screenshot/photo and return structured data."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    model = (os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()
+    prompt = """你是課程資料整理助手。請讀取這張課程大綱圖片，擷取看得清楚且明確的資料。
+只回傳符合指定 JSON schema 的結果，不要 Markdown 或額外說明。
+course_name 是圖片中的課程名稱；grading 放評分項目與百分比；exams 只放明確的考試日期。
+日期統一為 YYYY-MM-DD；看不清楚或沒有日期就省略，不要猜測。不要自行補齊配分。"""
+    payload = {
+        "contents": [{"parts": [
+            {"text": prompt},
+            {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(image_bytes).decode("ascii")}},
+        ]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": SYLLABUS_SCHEMA,
+            "temperature": 0,
+        },
+    }
+    response = requests.post(
+        API_URL.format(model=model),
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json=payload,
+        timeout=60,
+    )
+    response.raise_for_status()
+    try:
+        output = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(output)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError("Gemini 回傳的圖片課綱格式無法解析") from error
 
 
 def explain_course(course_name, course):

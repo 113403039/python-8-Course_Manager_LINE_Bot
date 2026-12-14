@@ -63,15 +63,16 @@ with tab_dashboard:
                 st.write("考試：", "、".join(f"{e.get('date')} {e.get('title', '')}" for e in exams))
 
 with tab_pdf:
-    st.subheader("上傳文字型 PDF 課綱")
-    uploaded = st.file_uploader("選擇 PDF（建議小於 20 MB）", type=["pdf"])
+    st.subheader("上傳 PDF 或圖片課綱")
+    st.caption("支援文字型 PDF、PNG、JPG；圖片會交由 Gemini 辨識。")
+    uploaded = st.file_uploader("選擇課綱檔案（建議小於 20 MB）", type=["pdf", "png", "jpg", "jpeg", "webp"])
     if uploaded:
         if uploaded.size > 20 * 1024 * 1024:
             st.error("檔案不可超過 20 MB。")
         elif st.button("請 Gemini 擷取課程資料"):
-            with st.spinner("正在擷取文字並整理課綱…"):
+            with st.spinner("正在辨識並整理課綱…"):
                 try:
-                    st.session_state.pdf_preview = parse_syllabus(uploaded.getvalue())
+                    st.session_state.pdf_preview = parse_syllabus(uploaded.getvalue(), uploaded.type)
                 except Exception as exc:
                     st.error(f"解析失敗：{exc}")
     preview = st.session_state.get("pdf_preview")
