@@ -179,7 +179,7 @@ def handle_pdf(user_id, pdf_bytes, file_name="課程大綱.pdf"):
     try:
         parsed = pdf_parser.parse_syllabus(pdf_bytes)
     except Exception as error:
-        return f"PDF 解析失敗：{error}"
+        return f"PDF 解析失敗。原因：{error}"
 
     key = neon_storage.user_key(user_id)
     with neon_storage.user_transaction(key):
@@ -462,7 +462,7 @@ def handle_text(user_id, text):
         link = platform_auth.link_for(user_id)
         if not link:
             return "尚未設定 STREAMLIT_URL，請管理者完成學習平台部署設定。"
-        return "你的個人學習平台（連結 10 分鐘內有效，且只能使用一次）：\n" + link
+        return "你的個人學習平台（連結 1 小時內有效，且只能使用一次）：\n" + link
     if os.getenv("DATABASE_URL"):
         key = neon_storage.user_key(user_id)
         with neon_storage.user_transaction(key):
@@ -595,7 +595,7 @@ def _handle_text(user_data, text, save, user_key=None):
             link = None
         if not link:
             return "尚未設定 STREAMLIT_URL，請管理者完成學習平台部署設定。"
-        return "你的個人學習平台（連結 10 分鐘內有效，且只能使用一次）：\n" + link
+        return "你的個人學習平台（連結 1 小時內有效，且只能使用一次）：\n" + link
 
     if message == "日曆說明":
         return exam_calendar.HELP

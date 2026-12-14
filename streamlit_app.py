@@ -77,7 +77,7 @@ with tab_pdf:
                         uploaded.getvalue(), uploaded.type, image_course_name
                     )
                 except Exception as exc:
-                    st.error(f"解析失敗：{exc}")
+                    st.error(f"解析失敗。原因：{exc}")
     preview = st.session_state.get("pdf_preview")
     if preview:
         st.success("解析完成，請確認以下資料")

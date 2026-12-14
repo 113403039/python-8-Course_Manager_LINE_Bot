@@ -13,7 +13,7 @@ def _hash(token):
 
 def create_link(user_id):
     token = secrets.token_urlsafe(32)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
     with neon_storage.connection() as db:
         db.execute("INSERT INTO platform_tokens (token_hash, user_key, expires_at) VALUES (%s, %s, %s)",
                    (_hash(token), neon_storage.user_key(user_id), expires))
@@ -40,7 +40,7 @@ def link_for_key(key):
     if not streamlit_base:
         return None
     token = secrets.token_urlsafe(32)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=30)
+    expires = datetime.now(timezone.utc) + timedelta(hours=1)
     with neon_storage.connection() as db:
         db.execute("INSERT INTO platform_tokens (token_hash, user_key, expires_at) VALUES (%s, %s, %s)",
                    (_hash(token), key, expires))
