@@ -37,7 +37,11 @@ def parse_syllabus(file_bytes, mime_type="application/pdf", course_name_override
         raise ValueError("找不到課程名稱，請改用文字指令建立課程")
 
     grading = {}
-    for item in result.get("grading", []):
+    raw_grading = result.get("grading", [])
+    # Gemini may return either the schema's list or a convenient name->weight map.
+    if isinstance(raw_grading, dict):
+        raw_grading = [{"name": name, "weight": weight} for name, weight in raw_grading.items()]
+    for item in raw_grading:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name", "")).strip()
