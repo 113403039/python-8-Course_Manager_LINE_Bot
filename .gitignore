@@ -8,3 +8,4 @@ data/*.json
 scheduler/.wrangler/
 scheduler/node_modules/
 scheduler/.dev.vars
+uploads/

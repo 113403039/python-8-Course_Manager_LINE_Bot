@@ -20,6 +20,9 @@ python local_demo.py
 ```text
 LINE_CHANNEL_SECRET=填入你的ChannelSecret
 LINE_CHANNEL_ACCESS_TOKEN=填入你的ChannelAccessToken
+GEMINI_API_KEY=填入Google AI Studio建立的Gemini API key
+# 可省略，預設使用 gemini-2.5-flash
+GEMINI_MODEL=gemini-2.5-flash
 ```
 
 不要把 `.env`、金鑰或真實使用者資料提交到 Git。
@@ -74,7 +77,8 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 1. 在 [Neon](https://console.neon.tech/signup) 建立免費帳號及專案，從 Connect 複製 PostgreSQL pooled connection string（保留 SSL 參數）。
 2. Render 建立 Free Python Web Service，來源分支選 sese。Build Command 填 `pip install -r requirements.txt`，Start Command 填 `gunicorn --workers 1 --bind 0.0.0.0:$PORT app:app`。
-3. 在 Render Environment Variables 加入 DATABASE_URL、LINE_CHANNEL_SECRET 和 LINE_CHANNEL_ACCESS_TOKEN，部署後程式會建立 line_users 資料表。每個帳號各有一筆資料，保留課程及對話進度。
+3. 在 Render Environment Variables 加入 DATABASE_URL、LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN 和 GEMINI_API_KEY，部署後程式會建立 line_users 資料表。每個帳號各有一筆資料，保留課程及對話進度。
+   學生可在 LINE 直接上傳文字型 PDF 課程大綱。Bot 會用 PyMuPDF 擷取文字、用 Gemini 整理課名和配分，先顯示預覽；學生輸入「確認」後才寫入 Neon。掃描圖片型 PDF 目前會提示不支援。
 4. 有舊資料時，先停止舊 Bot，在本機安裝 requirements.txt 套件，將 DATABASE_URL 設在本機 .env。執行 `python import_neon.py "來源路徑"`，來源可為個別使用者檔案目錄或包含 users 物件的舊 JSON。先確認正確來源並備份。重複匯入會核對資料；遇到衝突時整批回復。
 5. 在原 LINE Messaging API channel 設定 https://服務名稱.onrender.com/callback，按 Verify 並啟用 Use webhook。以不同 LINE 帳號核對資料隔離，重新部署後查詢同一門課。免費服務閒置後會休眠，第一次請求可能逾時。
 

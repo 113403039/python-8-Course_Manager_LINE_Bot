@@ -4,6 +4,8 @@ from datetime import date
 import exam_calendar
 import calc_and_storage
 import neon_storage
+import pdf_parser
+import gemini_client
 
 
 COMMAND_HELP = """可用指令（請一次傳一則，將課名換成你的課程）
@@ -39,6 +41,8 @@ COMMAND_HELP = """可用指令（請一次傳一則，將課名換成你的課�
 確認日曆 確認碼　完成連結
 
 【課程與操作】
+上傳課綱 PDF　由 Gemini 擷取課名與配分，確認後匯入
+AI分析 課名　請 Gemini 用文字說明目前進度
 刪除課程 課名　例如：刪除課程 資料結構
 9. 確認　套用預覽的操作
 10. 取消　放棄目前操作
@@ -140,11 +144,63 @@ def confirm_pending(user_data):
             return result
         result = f"課程「{course_name}」{result}"
 
+    elif pending_type == "pdf_import":
+        course_name = pending["course_name"]
+        grading = pending["grading"]
+        is_valid, validation_message = calc_and_storage.validate_weights(grading)
+        if not is_valid or validation_message.startswith("警告"):
+            return f"PDF 匯入的配分無法儲存：{validation_message}"
+        courses = user_data.setdefault("courses", {})
+        course = courses.get(course_name)
+        if course is None:
+            courses[course_name] = {"grading": grading, "grades": {}, "events": []}
+            course = courses[course_name]
+            result = f"課程「{course_name}」已從 PDF 建立。"
+        else:
+            course["grading"] = grading
+            course.setdefault("grades", {})
+            course.setdefault("events", [])
+            result = f"課程「{course_name}」的 PDF 配分已更新。"
+        for exam in pending.get("exams", []):
+            if not any(event.get("date") == exam["date"] for event in course["events"]):
+                course["events"].append({"name": exam["name"], "date": exam["date"]})
+
     else:
         return "待確認資料格式不正確，無法儲存。"
 
     user_data["pending"] = None
     return result
+
+
+def handle_pdf(user_id, pdf_bytes, file_name="課程大綱.pdf"):
+    """Parse a PDF, then put only a validated preview into pending state."""
+    try:
+        parsed = pdf_parser.parse_syllabus(pdf_bytes)
+    except Exception as error:
+        return f"PDF 解析失敗：{error}"
+
+    key = neon_storage.user_key(user_id)
+    with neon_storage.user_transaction(key):
+        user_data = neon_storage.load(key) or {}
+        user_data.setdefault("courses", {})
+        user_data["pending"] = {
+            "type": "pdf_import",
+            "file_name": file_name[:120],
+            "course_name": parsed["course_name"],
+            "grading": parsed["grading"],
+            "exams": parsed["exams"],
+        }
+        neon_storage.save(key, user_data)
+
+    lines = [f"PDF 課綱解析預覽：{parsed['course_name']}"]
+    lines.extend(f"{name}：{weight:g}%" for name, weight in parsed["grading"].items())
+    if parsed["exams"]:
+        lines.append("考試日期：")
+        lines.extend(f"{item['name']}：{item['date']}" for item in parsed["exams"])
+    else:
+        lines.append("PDF 沒有找到可確認的考試日期。")
+    lines.append("請輸入「確認」匯入，或輸入「取消」放棄。")
+    return "\n".join(lines)
 
 
 def cancel_pending(user_data):
@@ -505,6 +561,19 @@ def _handle_text(user_data, text, save):
     command = aliases.get(parts[0], parts[0])
     parts[0] = command
     message = " ".join(parts)
+
+    if command == "AI分析":
+        if len(parts) != 2:
+            return "正確格式：AI分析 課程名稱\n例如：AI分析 統計學"
+        course_name = parts[1]
+        course = user_data["courses"].get(course_name)
+        if course is None:
+            return f"找不到課程「{course_name}」。請先建立課程配分。"
+        try:
+            analysis = gemini_client.explain_course(course_name, course)
+        except Exception as error:
+            return f"AI 分析暫時無法使用：{error}"
+        return "AI 課程分析：\n" + analysis
 
     if message == "日曆說明":
         return exam_calendar.HELP

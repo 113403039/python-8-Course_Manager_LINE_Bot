@@ -37,6 +37,8 @@ LINE_CHANNEL_ACCESS_TOKEN = (
 ).strip()
 
 LINE_REPLY_API_URL = "https://api.line.me/v2/bot/message/reply"
+LINE_PUSH_API_URL = "https://api.line.me/v2/bot/message/push"
+LINE_CONTENT_API_URL = "https://api-data.line.me/v2/bot/message/{message_id}/content"
 
 
 # ==========================================
@@ -131,6 +133,33 @@ def reply_message(reply_token, message):
         raise
 
 
+def push_message(user_id, message):
+    """Send a follow-up message after a longer PDF/AI operation."""
+    if not LINE_CHANNEL_ACCESS_TOKEN:
+        return False
+    response = requests.post(
+        LINE_PUSH_API_URL,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
+        },
+        json={"to": user_id, "messages": [commands.line_payload(message)]},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return True
+
+
+def download_line_file(message_id):
+    response = requests.get(
+        LINE_CONTENT_API_URL.format(message_id=message_id),
+        headers={"Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    return response.content
+
+
 def process_text_message(user_id, reply_token, message_text):
     """在背景處理文字指令並呼叫 LINE 回覆 API。"""
     try:
@@ -141,6 +170,23 @@ def process_text_message(user_id, reply_token, message_text):
     except Exception as error:
         print(f"處理 LINE 訊息時發生錯誤：{error}")
         reply_message(reply_token, "處理訊息時發生錯誤，請稍後再試。")
+
+
+def process_pdf_message(user_id, reply_token, message_id, file_name):
+    """Download a LINE PDF and send the AI preview as a follow-up message."""
+    try:
+        pdf_bytes = download_line_file(message_id)
+        if len(pdf_bytes) > 8 * 1024 * 1024:
+            result = "PDF 檔案太大，請上傳 8 MB 以下的課程大綱。"
+        else:
+            result = commands.handle_pdf(user_id, pdf_bytes, file_name)
+        push_message(user_id, result)
+    except Exception as error:
+        print(f"處理 LINE PDF 時發生錯誤：{error}", flush=True)
+        try:
+            push_message(user_id, "PDF 處理失敗，請稍後再試或改用文字指令。")
+        except requests.RequestException:
+            pass
 
 
 def store_event(event_id, user_id, text, reply_token, private=True):
@@ -199,6 +245,16 @@ def store_event(event_id, user_id, text, reply_token, private=True):
     return updated
 
 
+def claim_file_event(event_id, user_id):
+    """Claim a PDF event once so LINE redelivery cannot parse it twice."""
+    key = neon_storage.user_key(user_id)
+    with neon_storage.connect() as db:
+        return bool(db.execute(
+            "INSERT INTO line_events (event_id,user_key,status) VALUES (%s,%s,'processing') "
+            "ON CONFLICT DO NOTHING RETURNING event_id", (event_id, key)
+        ).fetchone())
+
+
 def deliver_event(event_id):
     with neon_storage.connect() as db:
         row = db.execute("SELECT token,reply,received_at > now() - interval '55 seconds' "
@@ -230,6 +286,8 @@ def message_worker():
         try:
             if job == ("calendar",):
                 calendar_jobs.wake()
+            elif job and job[0] == "pdf":
+                process_pdf_message(*job[1:])
             elif len(job) == 2:
                 retry_event(*job)
             else:
@@ -290,16 +348,15 @@ def callback():
 
         message_data = event.get("message", {})
 
-        # 只處理文字訊息。
-        if message_data.get("type") != "text":
+        message_type = message_data.get("type")
+        # 目前 AI 匯入只接受 PDF 檔案，其他檔案類型略過。
+        if message_type not in {"text", "file"}:
             print("略過事件類型：", event.get("type"), message_data.get("type"), flush=True)
             continue
 
         source = event.get("source", {})
         user_id = source.get("userId")
         reply_token = event.get("replyToken")
-        message_text = message_data.get("text", "")
-
         if not user_id:
             print("略過事件：找不到 user_id")
             continue
@@ -307,6 +364,23 @@ def callback():
         if not reply_token:
             print("略過事件：找不到 replyToken")
             continue
+
+        if message_type == "file":
+            file_name = message_data.get("fileName", "課程大綱.pdf")
+            if not file_name.lower().endswith(".pdf"):
+                reply_message(reply_token, "目前只支援 PDF 課程大綱。")
+                continue
+            event_id = event.get("webhookEventId")
+            if not event_id:
+                return "Missing webhookEventId", 400
+            if os.getenv("DATABASE_URL") and claim_file_event(event_id, user_id):
+                reply_message(reply_token, "已收到 PDF，正在擷取課綱文字並請 Gemini 整理，請稍候。")
+                enqueue_message(("pdf", user_id, reply_token, message_data.get("id"), file_name))
+            elif not os.getenv("DATABASE_URL"):
+                reply_message(reply_token, "PDF 匯入需要連接 Neon 資料庫。")
+            continue
+
+        message_text = message_data.get("text", "")
 
         # 先讓 LINE 收到 Webhook 成功回應，再依序於背景處理訊息。
         # LINE 的 Webhook 回應期限較短，避免等待回覆 API 的網路延遲。
