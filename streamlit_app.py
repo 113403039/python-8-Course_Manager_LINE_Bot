@@ -12,16 +12,29 @@ st.set_page_config(page_title="課程管家學習平台", page_icon="📚", layo
 st.title("📚 課程管家學習平台")
 
 token = st.query_params.get("token", "")
+
+# Streamlit is a separate Render service, so it must ensure the shared Neon
+# tables exist even when the Flask service has not been restarted recently.
+if os.getenv("DATABASE_URL"):
+    try:
+        neon_storage.initialize()
+    except Exception:
+        st.error("目前無法連線到 Neon 資料庫，請稍後重新開啟連結。")
+        st.stop()
+
 if "user_key" not in st.session_state:
     if not token or not os.getenv("DATABASE_URL"):
-        st.error("連結無效或尚未設定資料庫。請回到 LINE 重新輸入「學習平台」。")
+        st.warning("請從 LINE 重新輸入「學習平台」，再開啟最新的個人連結。")
         st.stop()
-    user_key = platform_auth.consume(token)
+    try:
+        user_key = platform_auth.consume(token)
+    except Exception:
+        st.error("登入連結驗證失敗，請回到 LINE 重新輸入「學習平台」。")
+        st.stop()
     if not user_key:
         st.error("此登入連結已使用或已過期，請回到 LINE 重新輸入「學習平台」。")
         st.stop()
     st.session_state.user_key = user_key
-    st.query_params.clear()
 
 user_key = st.session_state.user_key
 user_data = neon_storage.load(user_key) or {"courses": {}}
