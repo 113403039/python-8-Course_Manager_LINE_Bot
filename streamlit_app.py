@@ -12,10 +12,17 @@ from pdf_parser import parse_syllabus
 st.set_page_config(page_title="課程管家學習平台", page_icon="📚", layout="wide")
 st.markdown("""
 <style>
-.hero { padding: 1.2rem 1.5rem; border-radius: 18px; background: linear-gradient(120deg,#0f766e,#2563eb); color: white; margin-bottom: 1rem; }
-.hero h1 { margin: 0; font-size: 2rem; }
-.hero p { margin: .35rem 0 0; opacity: .9; }
-[data-testid="stMetric"] { border: 1px solid #e5e7eb; border-radius: 14px; padding: .7rem; background: #fff; box-shadow: 0 2px 8px #0f172a0d; }
+.stApp { background: #f7f3ec; color: #29332f; }
+.hero { padding: 1.35rem 1.6rem; border: 1px solid #d8cdbd; border-radius: 5px; background: #eee7da; color: #29332f; margin-bottom: 1.2rem; box-shadow: 0 3px 0 #d8cdbd; }
+.hero h1 { margin: 0; font-size: 2rem; letter-spacing: .04em; font-family: Georgia, "Times New Roman", serif; }
+.hero p { margin: .45rem 0 0; color: #68736b; letter-spacing: .05em; }
+[data-testid="stMetric"] { border: 1px solid #d8cdbd; border-radius: 5px; padding: .7rem; background: #fffdf8; box-shadow: 2px 3px 0 #e5dccf; }
+[data-testid="stMetricLabel"] { color: #68736b; }
+[data-testid="stTabs"] button { color: #68736b; letter-spacing: .04em; }
+[data-testid="stTabs"] button[aria-selected="true"] { color: #9b4b3f; border-bottom-color: #9b4b3f; }
+div.stButton > button { border: 1px solid #9b4b3f; border-radius: 5px; background: #fffdf8; color: #874238; padding: .45rem 1rem; letter-spacing: .04em; transition: .2s ease; }
+div.stButton > button:hover { border-color: #315f55; color: #315f55; background: #edf2ed; transform: translateY(-1px); }
+div[data-testid="stExpander"] { border: 1px solid #d8cdbd; border-radius: 5px; background: #fffdf8; }
 </style>
 <div class="hero"><h1>📚 課程管家學習平台</h1><p>把課程、成績、考試與學習筆記集中在一個地方。</p></div>
 """, unsafe_allow_html=True)
