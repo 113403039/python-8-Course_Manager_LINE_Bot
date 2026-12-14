@@ -113,7 +113,8 @@ with tab_pdf:
                     course["events"].append({"date": exam["date"], "title": exam["name"]})
             neon_storage.save(user_key, data)
             st.session_state.pop("pdf_preview", None)
-            st.success("已匯入 Neon；回到 LINE 即可查詢。")
+            st.success("已匯入 Neon；課程配分頁面已更新，回到 LINE 即可查詢。")
+            st.rerun()
 
 with tab_notes:
     st.subheader("新增學習筆記")
