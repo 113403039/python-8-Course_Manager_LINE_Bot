@@ -1,5 +1,6 @@
 """課程管家個人學習平台（以 Streamlit 執行）。"""
 import os
+from datetime import date, datetime
 
 import streamlit as st
 
@@ -9,7 +10,15 @@ from pdf_parser import parse_syllabus
 
 
 st.set_page_config(page_title="課程管家學習平台", page_icon="📚", layout="wide")
-st.title("📚 課程管家學習平台")
+st.markdown("""
+<style>
+.hero { padding: 1.2rem 1.5rem; border-radius: 18px; background: linear-gradient(120deg,#0f766e,#2563eb); color: white; margin-bottom: 1rem; }
+.hero h1 { margin: 0; font-size: 2rem; }
+.hero p { margin: .35rem 0 0; opacity: .9; }
+[data-testid="stMetric"] { border: 1px solid #e5e7eb; border-radius: 14px; padding: .7rem; background: #fff; box-shadow: 0 2px 8px #0f172a0d; }
+</style>
+<div class="hero"><h1>📚 課程管家學習平台</h1><p>把課程、成績、考試與學習筆記集中在一個地方。</p></div>
+""", unsafe_allow_html=True)
 
 token = st.query_params.get("token", "")
 
@@ -43,6 +52,37 @@ courses = user_data.get("courses", {})
 tab_dashboard, tab_pdf, tab_notes = st.tabs(["我的學習總覽", "匯入 PDF 課綱", "學習筆記"])
 
 with tab_dashboard:
+    today = date.today()
+    upcoming_exams = []
+    missing_total = 0
+    weighted_totals = []
+    for course_name, course in courses.items():
+        grades = course.get("grades", {})
+        grading = course.get("grading", {})
+        weighted_totals.append(sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades))
+        missing_total += sum(1 for item in grading if item not in grades)
+        for exam in course.get("events", []):
+            try:
+                exam_date = date.fromisoformat(str(exam.get("date", "")))
+            except ValueError:
+                continue
+            if exam_date >= today:
+                upcoming_exams.append((exam_date, course_name, exam.get("title", "考試")))
+    upcoming_exams.sort()
+    metric_a, metric_b, metric_c, metric_d = st.columns(4)
+    metric_a.metric("📘 課程", len(courses))
+    metric_b.metric("📈 平均已知加權", f"{(sum(weighted_totals) / len(weighted_totals)):.1f} 分" if weighted_totals else "—")
+    metric_c.metric("📝 待輸入項目", missing_total)
+    metric_d.metric("⏰ 即將到來考試", len(upcoming_exams))
+
+    if upcoming_exams:
+        st.subheader("⏰ 最近考試倒數")
+        exam_cols = st.columns(min(3, len(upcoming_exams)))
+        for index, (exam_date, course_name, title) in enumerate(upcoming_exams[:3]):
+            days_left = (exam_date - today).days
+            with exam_cols[index % len(exam_cols)]:
+                st.info(f"**{title}**\n\n{course_name}\n\n📅 {exam_date}　**{('今天' if days_left == 0 else f'{days_left} 天後')}**")
+
     st.subheader("我的課程")
     if not courses:
         st.info("目前沒有課程，請先上傳 PDF 或從 LINE 建立課程配分。")
@@ -51,11 +91,13 @@ with tab_dashboard:
         grading = course.get("grading", {})
         weighted = sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades)
         with st.expander(name, expanded=True):
-            st.write(f"目前已知加權累計：**{weighted:.2f} 分**")
+            target = float(course.get("target_score", 100) or 100)
+            st.write(f"目前已知加權累計：**{weighted:.2f} 分**　｜　目標：**{target:g} 分**")
+            st.progress(min(max(weighted / target, 0), 1), text=f"學習進度 {min(weighted / target * 100, 100):.0f}%")
             if grading:
                 st.bar_chart({"配分比例": grading})
             st.dataframe(
-                [{"項目": item, "配分 (%)": weight, "成績": grades.get(item, "尚未輸入")} for item, weight in grading.items()],
+                [{"項目": item, "配分 (%)": f"{weight:g}%", "成績": str(grades.get(item, "尚未輸入"))} for item, weight in grading.items()],
                 use_container_width=True, hide_index=True,
             )
             exams = course.get("events", [])
