@@ -6,6 +6,7 @@ import streamlit as st
 
 import neon_storage
 import platform_auth
+import gemini_client
 from pdf_parser import parse_syllabus
 
 
@@ -56,7 +57,7 @@ user_key = st.session_state.user_key
 user_data = neon_storage.load(user_key) or {"courses": {}}
 courses = user_data.get("courses", {})
 
-tab_dashboard, tab_pdf, tab_notes = st.tabs(["我的學習總覽", "匯入 PDF 課綱", "學習筆記"])
+tab_dashboard, tab_warning, tab_pdf, tab_notes = st.tabs(["我的學習總覽", "期中預警", "匯入 PDF 課綱", "學習筆記"])
 
 with tab_dashboard:
     today = date.today()
@@ -110,6 +111,79 @@ with tab_dashboard:
             exams = course.get("events", [])
             if exams:
                 st.write("考試：", "、".join(f"{e.get('date')} {e.get('title', '')}" for e in exams))
+
+with tab_warning:
+    st.subheader("📣 期中停修預警")
+    st.caption("預警只提供分析與提醒，不會代替你送出學校停修申請。")
+    warning = user_data.get("midterm_warning", {})
+    def _stored_date(value, fallback):
+        try:
+            return date.fromisoformat(str(value))
+        except (TypeError, ValueError):
+            return fallback
+    default_start = _stored_date(warning.get("start_date"), date.today())
+    default_end = _stored_date(warning.get("end_date"), date.today())
+    st.info("未設定學校日期時，請先依中央大學教務處公告填入停修區間；之後可再改日期。")
+    date_a, date_b = st.columns(2)
+    with date_a:
+        warning_start = st.date_input("停修／預警開始日", value=default_start, key="warning_start")
+    with date_b:
+        warning_end = st.date_input("停修截止日", value=default_end, key="warning_end")
+    reminder_mode = st.selectbox("提醒方式", ["每天提醒", "只提醒開始日", "截止日前提醒"],
+                                 index=["每天提醒", "只提醒開始日", "截止日前提醒"].index(warning.get("mode", "每天提醒")))
+    reminder_days = st.multiselect("截止日前幾天提醒（可複選）", [7, 3, 2, 1],
+                                   default=warning.get("days", [7, 3, 1]))
+    reminder_time = st.time_input("每日提醒時間", value=datetime.strptime(warning.get("time", "20:00"), "%H:%M").time())
+    if st.button("儲存預警設定"):
+        data = neon_storage.load(user_key) or {"courses": {}}
+        data["midterm_warning"] = {"start_date": warning_start.isoformat(), "end_date": warning_end.isoformat(),
+                                    "mode": reminder_mode, "days": reminder_days, "time": reminder_time.strftime("%H:%M")}
+        neon_storage.save(user_key, data)
+        st.success("期中預警設定已儲存。")
+
+    st.subheader("課程風險分析")
+    if courses:
+        risk_rows = []
+        for course_name, course in courses.items():
+            grading = course.get("grading", {})
+            grades = course.get("grades", {})
+            known = sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades)
+            remaining = sum(float(weight) for item, weight in grading.items() if item not in grades)
+            target = float(course.get("target_score", 60) or 60)
+            needed = (target - known) / (remaining / 100) if remaining else 999
+            risk = "高" if needed > 85 else "中" if needed > 70 else "低"
+            risk_rows.append({"課程": course_name, "目前加權": f"{known:.1f}", "剩餘配分": f"{remaining:.0f}%",
+                              "剩餘平均需得": "—" if remaining == 0 else f"{needed:.1f}", "風險": risk})
+        st.dataframe(risk_rows, use_container_width=True, hide_index=True)
+        selected_risk = st.selectbox("選擇課程查看 AI 分析", list(courses))
+        selected_course = courses[selected_risk]
+        if st.button("請 Gemini 分析這門課"):
+            grading = selected_course.get("grading", {})
+            grades = selected_course.get("grades", {})
+            known = sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades)
+            remaining = sum(float(weight) for item, weight in grading.items() if item not in grades)
+            summary = {"target": selected_course.get("target_score"), "known_weighted": known,
+                       "remaining_weight": remaining, "grades": grades, "grading": grading,
+                       "distribution": selected_course.get("score_distribution", [])}
+            try:
+                st.info(gemini_client.analyze_midterm_risk(selected_risk, summary))
+            except Exception as exc:
+                st.error(f"AI 分析失敗。原因：{exc}")
+
+        st.subheader("上傳成績分布照片")
+        st.caption("Gemini 會依照片中的實際分數區間辨識，不強制五個區間。")
+        distribution_file = st.file_uploader("成績分布圖", type=["png", "jpg", "jpeg", "webp"], key="distribution_file")
+        if distribution_file and st.button("辨識並儲存成績分布"):
+            try:
+                parsed_distribution = gemini_client.extract_score_distribution_image(distribution_file.getvalue(), distribution_file.type)
+                data = neon_storage.load(user_key) or {"courses": {}}
+                data["courses"][selected_risk]["score_distribution"] = parsed_distribution.get("distribution", [])
+                neon_storage.save(user_key, data)
+                st.success("成績分布已儲存。")
+            except Exception as exc:
+                st.error(f"辨識失敗。原因：{exc}")
+    else:
+        st.info("請先建立課程，才能進行期中預警分析。")
 
 with tab_pdf:
     st.subheader("上傳 PDF 或圖片課綱")
@@ -169,46 +243,72 @@ with tab_notes:
     st.subheader("新增學習筆記")
     course_name = st.selectbox("課程", ["（不指定課程）"] + list(courses))
     title = st.text_input("筆記標題")
+    note_date = st.date_input("上課日期", value=date.today())
+    chapter = st.text_input("章節／簡報頁", placeholder="例如：第三章、投影片 12–18")
     content = st.text_area("筆記內容", height=180)
+    note_image = st.file_uploader("板書或補充圖片（可選）", type=["png", "jpg", "jpeg", "webp"], key="note_image")
     if st.button("儲存筆記"):
-        if not title.strip() or not content.strip():
-            st.warning("請填寫標題與內容。")
+        if not title.strip() and not note_image:
+            st.warning("請填寫標題，或至少上傳一張圖片。")
         else:
             with neon_storage.connection() as db:
-                db.execute("INSERT INTO learning_notes (user_key, course_name, title, content) VALUES (%s,%s,%s,%s)",
-                           (user_key, None if course_name.startswith("（") else course_name, title.strip(), content.strip()))
+                db.execute("INSERT INTO learning_notes (user_key, course_name, title, content, note_date, chapter, image_bytes, image_mime) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                           (user_key, None if course_name.startswith("（") else course_name, title.strip() or "板書筆記",
+                            content.strip(), note_date, chapter.strip(), note_image.getvalue() if note_image else None,
+                            note_image.type if note_image else None))
             st.success("筆記已儲存。")
     with neon_storage.connection() as db:
-        notes = db.execute("SELECT title, course_name, content, updated_at FROM learning_notes WHERE user_key=%s ORDER BY updated_at DESC", (user_key,)).fetchall()
+        notes = db.execute("SELECT id, title, course_name, content, note_date, chapter, image_bytes, image_mime, reviewed, updated_at FROM learning_notes WHERE user_key=%s ORDER BY COALESCE(note_date, updated_at::date) DESC, updated_at DESC", (user_key,)).fetchall()
     st.divider()
     st.subheader("我的筆記庫")
-    total_words = sum(len(str(note_content).replace(" ", "")) for _, _, note_content, _ in notes)
+    total_words = sum(len(str(note[3]).replace(" ", "")) for note in notes)
     stat_a, stat_b, stat_c = st.columns(3)
     stat_a.metric("筆記總數", len(notes))
     stat_b.metric("累積字數", total_words)
-    stat_c.metric("最近更新", notes[0][3].strftime("%m/%d") if notes else "尚無")
+    stat_c.metric("最近更新", notes[0][9].strftime("%m/%d") if notes else "尚無")
 
-    note_courses = sorted({note_course for _, note_course, _, _ in notes if note_course})
+    note_courses = sorted({note[2] for note in notes if note[2]})
     filter_a, filter_b = st.columns([2, 1])
     with filter_a:
         note_query = st.text_input("搜尋筆記", placeholder="輸入標題或內容關鍵字…")
     with filter_b:
         note_filter = st.selectbox("課程篩選", ["全部課程"] + note_courses)
+    review_filter = st.selectbox("複習狀態", ["全部", "尚未複習", "已複習"])
 
     visible_notes = []
     for note in notes:
-        note_title, note_course, note_content, updated = note
+        note_id, note_title, note_course, note_content, saved_date, saved_chapter, image_bytes, image_mime, reviewed, updated = note
         haystack = f"{note_title} {note_course or ''} {note_content}".casefold()
         if note_query.strip().casefold() not in haystack:
             continue
         if note_filter != "全部課程" and note_course != note_filter:
             continue
+        if review_filter == "尚未複習" and reviewed:
+            continue
+        if review_filter == "已複習" and not reviewed:
+            continue
         visible_notes.append(note)
 
     st.caption(f"顯示 {len(visible_notes)} / {len(notes)} 筆｜點擊標題查看完整內容")
-    for note_title, note_course, note_content, updated in visible_notes:
-        label = f"{note_title}　｜　{note_course or '未指定課程'}　｜　{updated:%Y-%m-%d}"
+    for note_id, note_title, note_course, note_content, saved_date, saved_chapter, image_bytes, image_mime, reviewed, updated in visible_notes:
+        label = f"{'✅' if reviewed else '○'} {note_title}　｜　{note_course or '未指定課程'}　｜　{saved_date or updated:%Y-%m-%d}"
         preview = " ".join(str(note_content).split())[:100]
         with st.expander(label, expanded=False):
+            if saved_chapter:
+                st.caption(f"章節：{saved_chapter}")
             st.caption(preview + ("…" if len(str(note_content)) > 100 else ""))
-            st.write(note_content)
+            if note_content:
+                st.write(note_content)
+            if image_bytes and image_mime:
+                st.image(image_bytes, caption="板書／補充資料")
+            action_a, action_b = st.columns(2)
+            with action_a:
+                if st.button("取消複習標記" if reviewed else "標記為已複習", key=f"review-{note_id}"):
+                    with neon_storage.connection() as db:
+                        db.execute("UPDATE learning_notes SET reviewed=%s, updated_at=now() WHERE id=%s AND user_key=%s", (not reviewed, note_id, user_key))
+                    st.rerun()
+            with action_b:
+                if st.button("刪除這則筆記", key=f"delete-{note_id}"):
+                    with neon_storage.connection() as db:
+                        db.execute("DELETE FROM learning_notes WHERE id=%s AND user_key=%s", (note_id, user_key))
+                    st.rerun()

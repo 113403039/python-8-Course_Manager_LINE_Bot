@@ -14,6 +14,16 @@ import requests
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-2.5-flash"
 
+DISTRIBUTION_SCHEMA = {
+    "type": "object",
+    "properties": {"distribution": {"type": "array", "items": {
+        "type": "object", "properties": {
+            "range": {"type": "string"}, "percentage": {"type": "number"}
+        }, "required": ["range", "percentage"]
+    }}},
+    "required": ["distribution"],
+}
+
 
 SYLLABUS_SCHEMA = {
     "type": "object",
@@ -145,3 +155,45 @@ def explain_course(course_name, course):
         return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("Gemini 沒有回傳可讀取的分析結果") from error
+
+
+def extract_score_distribution_image(image_bytes, mime_type):
+    """Read score ranges and percentages from a chart/photo."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    prompt = ("請讀取這張成績分布圖，只擷取看得清楚的分數區間與百分比。"
+              "百分比請用 0 到 100 的數字；不要猜測，回傳 JSON。")
+    payload = {"contents": [{"parts": [
+        {"text": prompt}, {"inline_data": {"mime_type": mime_type,
+        "data": base64.b64encode(image_bytes).decode("ascii")}}
+    ]}], "generationConfig": {"responseMimeType": "application/json",
+    "responseJsonSchema": DISTRIBUTION_SCHEMA, "temperature": 0}}
+    response = requests.post(API_URL.format(model=(os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()),
+                             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                             json=payload, timeout=60)
+    response.raise_for_status()
+    try:
+        output = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(output)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError("Gemini 回傳的成績分布格式無法解析") from error
+
+
+def analyze_midterm_risk(course_name, summary):
+    """Explain a Python-calculated risk summary; Gemini does not calculate grades."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    prompt = ("請用繁體中文分析期中停修風險，限 180 字。只能根據資料，"
+              "說明達標可行性、剩餘配分與班級分布；不要直接替學生決定停修，"
+              "最後給出需要關注的理由。\n課程：" + course_name + "\n資料：" +
+              json.dumps(summary, ensure_ascii=False))
+    response = requests.post(API_URL.format(model=(os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()),
+                             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                             json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=45)
+    response.raise_for_status()
+    try:
+        return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("Gemini 沒有回傳風險分析") from error

@@ -42,9 +42,20 @@ def initialize():
         db.execute("""CREATE TABLE IF NOT EXISTS learning_notes (
             id bigserial PRIMARY KEY, user_key text NOT NULL,
             course_name text, title text NOT NULL, content text NOT NULL,
+            note_date date, chapter text, image_bytes bytea, image_mime text,
+            reviewed boolean NOT NULL DEFAULT false,
             ai_summary text, created_at timestamptz NOT NULL DEFAULT now(),
             updated_at timestamptz NOT NULL DEFAULT now()
         )""")
+        # Add fields for installations created before the richer note model.
+        for statement in (
+            "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS note_date date",
+            "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS chapter text",
+            "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS image_bytes bytea",
+            "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS image_mime text",
+            "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS reviewed boolean NOT NULL DEFAULT false",
+        ):
+            db.execute(statement)
         db.execute("DELETE FROM platform_tokens WHERE expires_at < now() - interval '1 day'")
 
 
