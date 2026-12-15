@@ -108,6 +108,31 @@ with tab_dashboard:
                 [{"項目": item, "配分 (%)": f"{weight:g}%", "成績": str(grades.get(item, "尚未輸入"))} for item, weight in grading.items()],
                 use_container_width=True, hide_index=True,
             )
+            with st.form(f"edit-course-{name}"):
+                st.markdown("**直接編輯目標與成績**")
+                edited_target = st.number_input("學期目標分數", min_value=0.0, max_value=100.0,
+                                                value=target, step=1.0,
+                                                key=f"target-{name}")
+                edited_grades = {}
+                grade_cols = st.columns(2)
+                for index, item in enumerate(grading):
+                    current = grades.get(item)
+                    with grade_cols[index % 2]:
+                        edited_grades[item] = st.number_input(
+                            item, min_value=0.0, max_value=100.0,
+                            value=float(current) if isinstance(current, (int, float)) else 0.0,
+                            step=1.0, key=f"grade-{name}-{item}",
+                        )
+                save_course = st.form_submit_button("儲存目標與成績")
+            if save_course:
+                data = neon_storage.load(user_key) or {"courses": {}}
+                edited_course = data.setdefault("courses", {}).setdefault(name, course)
+                edited_course["target_score"] = float(edited_target)
+                edited_course["grades"] = {item: score for item, score in edited_grades.items()
+                                            if item in grades or score != 0}
+                neon_storage.save(user_key, data)
+                st.success(f"「{name}」的目標與成績已更新。")
+                st.rerun()
             exams = course.get("events", [])
             if exams:
                 st.write("考試：", "、".join(f"{e.get('date')} {e.get('title', '')}" for e in exams))
@@ -271,15 +296,38 @@ with tab_notes:
     chapter = st.text_input("章節／簡報頁", placeholder="例如：第三章、投影片 12–18")
     content = st.text_area("筆記內容", height=180)
     note_image = st.file_uploader("板書或補充圖片（可選）", type=["png", "jpg", "jpeg", "webp"], key="note_image")
+    camera_image = st.camera_input("或使用相機拍攝板書／補充資料")
+    selected_note_image = camera_image or note_image
+    image_check = st.session_state.get("note_image_check")
+    if selected_note_image and st.button("請 AI 檢查圖片是否清楚且為課堂內容"):
+        try:
+            image_check = gemini_client.inspect_note_image(selected_note_image.getvalue(), selected_note_image.type)
+            st.session_state.note_image_check = image_check
+        except Exception as exc:
+            st.error(f"圖片檢查失敗。原因：{exc}")
+    if image_check and selected_note_image:
+        if image_check.get("is_blurry") or not image_check.get("is_class_content"):
+            st.warning(f"圖片檢查提醒：{image_check.get('reason', '圖片可能不適合當作課堂筆記。')}" )
+            confirm_image = st.checkbox("我確認仍要儲存這張圖片", key="confirm_note_image")
+        else:
+            st.success("圖片清楚，且看起來是板書、投影片或課堂補充內容。")
+            confirm_image = True
+    else:
+        confirm_image = not selected_note_image
     if st.button("儲存筆記"):
-        if not title.strip() and not note_image:
+        if not title.strip() and not selected_note_image:
             st.warning("請填寫標題，或至少上傳一張圖片。")
+        elif selected_note_image and not image_check:
+            st.warning("請先按「請 AI 檢查圖片」；確認圖片後才能儲存。")
+        elif selected_note_image and not confirm_image:
+            st.warning("請確認是否仍要儲存這張圖片。")
         else:
             with neon_storage.connection() as db:
                 db.execute("INSERT INTO learning_notes (user_key, course_name, title, content, note_date, chapter, image_bytes, image_mime) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                            (user_key, None if course_name.startswith("（") else course_name, title.strip() or "板書筆記",
-                            content.strip(), note_date, chapter.strip(), note_image.getvalue() if note_image else None,
-                            note_image.type if note_image else None))
+                            content.strip(), note_date, chapter.strip(), selected_note_image.getvalue() if selected_note_image else None,
+                            selected_note_image.type if selected_note_image else None))
+            st.session_state.pop("note_image_check", None)
             st.success("筆記已儲存。")
     with neon_storage.connection() as db:
         notes = db.execute("SELECT id, title, course_name, content, note_date, chapter, image_bytes, image_mime, reviewed, updated_at FROM learning_notes WHERE user_key=%s ORDER BY COALESCE(note_date, updated_at::date) DESC, updated_at DESC", (user_key,)).fetchall()

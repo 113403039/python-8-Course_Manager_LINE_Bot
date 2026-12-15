@@ -24,6 +24,16 @@ DISTRIBUTION_SCHEMA = {
     "required": ["distribution"],
 }
 
+NOTE_IMAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_class_content": {"type": "boolean"},
+        "is_blurry": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["is_class_content", "is_blurry", "reason"],
+}
+
 
 SYLLABUS_SCHEMA = {
     "type": "object",
@@ -178,6 +188,30 @@ def extract_score_distribution_image(image_bytes, mime_type):
         return json.loads(output)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise ValueError("Gemini 回傳的成績分布格式無法解析") from error
+
+
+def inspect_note_image(image_bytes, mime_type):
+    """Check whether a note photo is readable classroom material."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    prompt = ("請檢查這張學習筆記照片。判斷是否像課堂板書、投影片、講義或補充教材，"
+              "以及是否太模糊而不適合保存。若是商店、食物、風景或無關照片，"
+              "is_class_content 請回傳 false；只回傳 JSON。")
+    payload = {"contents": [{"parts": [
+        {"text": prompt}, {"inline_data": {"mime_type": mime_type,
+        "data": base64.b64encode(image_bytes).decode("ascii")}}
+    ]}], "generationConfig": {"responseMimeType": "application/json",
+    "responseJsonSchema": NOTE_IMAGE_SCHEMA, "temperature": 0}}
+    response = requests.post(API_URL.format(model=(os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()),
+                             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                             json=payload, timeout=60)
+    response.raise_for_status()
+    try:
+        output = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(output)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError("Gemini 回傳的圖片檢查格式無法解析") from error
 
 
 def analyze_midterm_risk(course_name, summary):
