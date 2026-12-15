@@ -155,22 +155,46 @@ with tab_warning:
             risk_rows.append({"課程": course_name, "目前加權": f"{known:.1f}", "剩餘配分": f"{remaining:.0f}%",
                               "剩餘平均需得": "—" if remaining == 0 else f"{needed:.1f}", "風險": risk})
         st.dataframe(risk_rows, use_container_width=True, hide_index=True)
-        selected_risk = st.selectbox("選擇課程查看 AI 分析", list(courses))
-        selected_course = courses[selected_risk]
-        if st.button("請 Gemini 分析這門課"):
-            grading = selected_course.get("grading", {})
-            grades = selected_course.get("grades", {})
+        impossible = []
+        for course_name, course in courses.items():
+            grading, grades = course.get("grading", {}), course.get("grades", {})
             known = sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades)
             remaining = sum(float(weight) for item, weight in grading.items() if item not in grades)
-            summary = {"target": selected_course.get("target_score"), "known_weighted": known,
-                       "remaining_weight": remaining, "grades": grades, "grading": grading,
+            if known + remaining < 60:
+                impossible.append(course_name)
+        if impossible:
+            st.error("⚠️ 以下課程即使剩餘配分全部拿滿，總成績仍低於 60 分：")
+            for impossible_course in impossible:
+                warn_a, warn_b = st.columns([4, 1])
+                warn_a.write(f"**{impossible_course}**")
+                if warn_b.button("刪除課程", key=f"remove-risk-{impossible_course}"):
+                    data = neon_storage.load(user_key) or {"courses": {}}
+                    data.get("courses", {}).pop(impossible_course, None)
+                    neon_storage.save(user_key, data)
+                    st.rerun()
+        selected_risks = st.multiselect("選擇要一次分析的課程", list(courses), default=list(courses))
+        if st.button("請 Gemini 一次分析所選課程"):
+            summaries = {}
+            for selected_risk in selected_risks:
+                selected_course = courses[selected_risk]
+                grading = selected_course.get("grading", {})
+                grades = selected_course.get("grades", {})
+                known = sum(float(grades[item]) * float(weight) / 100 for item, weight in grading.items() if item in grades)
+                remaining = sum(float(weight) for item, weight in grading.items() if item not in grades)
+                summaries[selected_risk] = {"target": selected_course.get("target_score"), "known_weighted": known,
+                       "remaining_weight": remaining, "max_possible": known + remaining,
+                       "grades": grades, "grading": grading,
                        "distribution": selected_course.get("score_distribution", [])}
             try:
-                st.info(gemini_client.analyze_midterm_risk(selected_risk, summary))
+                if not summaries:
+                    st.warning("請至少選擇一門課程。")
+                else:
+                    st.info(gemini_client.analyze_midterm_risks(summaries))
             except Exception as exc:
                 st.error(f"AI 分析失敗。原因：{exc}")
 
         st.subheader("上傳成績分布照片")
+        selected_risk = st.selectbox("要儲存分布的課程", list(courses))
         st.caption("Gemini 會依照片中的實際分數區間辨識，不強制五個區間。")
         distribution_file = st.file_uploader("成績分布圖", type=["png", "jpg", "jpeg", "webp"], key="distribution_file")
         if distribution_file and st.button("辨識並儲存成績分布"):

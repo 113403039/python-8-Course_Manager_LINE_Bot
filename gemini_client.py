@@ -197,3 +197,22 @@ def analyze_midterm_risk(course_name, summary):
         return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
     except (KeyError, IndexError, TypeError) as error:
         raise ValueError("Gemini 沒有回傳風險分析") from error
+
+
+def analyze_midterm_risks(summaries):
+    """Analyze several selected courses in one Gemini request."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    prompt = ("請用繁體中文一次分析以下多門課程的期中停修風險，限 300 字。"
+              "依風險由高到低排序，說明每門課的達標可行性與原因。"
+              "只能根據資料，不要直接替學生決定停修。\n" +
+              json.dumps(summaries, ensure_ascii=False))
+    response = requests.post(API_URL.format(model=(os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()),
+                             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                             json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=60)
+    response.raise_for_status()
+    try:
+        return response.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("Gemini 沒有回傳多課程風險分析") from error
