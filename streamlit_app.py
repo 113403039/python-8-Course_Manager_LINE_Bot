@@ -400,7 +400,7 @@ with tab_notes:
                 st.caption(f"共 {len(note_images)} 張圖片；勾選後可標記為已複習")
                 choices = []
                 for image_id, image_bytes, image_mime, image_reviewed in note_images:
-                    st.image(image_bytes, caption=f"{'✅' if image_reviewed else '○'} 圖片 {image_id}", width=220)
+                    st.image(image_bytes, caption=f"{'✅' if image_reviewed else '○'} 圖片 {image_id}", use_container_width=True)
                     choices.append((str(image_id), image_reviewed))
                 selected = st.multiselect("選擇要複習的圖片", [item[0] for item in choices], key=f"select-images-{note_id}")
                 if st.button("標記選取圖片已複習", key=f"review-images-{note_id}") and selected:
@@ -427,13 +427,17 @@ with tab_timetable:
     timetable_preview = st.session_state.get("timetable_preview", {})
     rows = timetable_preview.get("courses", [])
     if rows:
-        st.dataframe(rows, use_container_width=True, hide_index=True)
-        chosen = st.multiselect("選擇要建立的課程", sorted({row.get("name", "").strip() for row in rows if row.get("name")}), default=sorted({row.get("name", "").strip() for row in rows if row.get("name")}))
+        edited_timetable_rows = st.data_editor(
+            rows, use_container_width=True, hide_index=True, num_rows="dynamic",
+            disabled=["name"], key="editable-timetable",
+            help="可直接點擊 teacher、room、weekday、period 等欄位輸入或修改。",
+        )
+        chosen = st.multiselect("選擇要建立的課程", sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}), default=sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}))
         if st.button("確認建立選取課程"):
             data = neon_storage.load(user_key) or {"courses": {}}
             for name in chosen:
                 data.setdefault("courses", {}).setdefault(name, {"grading": {}, "grades": {}, "events": []})
-            data["timetable"] = [row for row in rows if row.get("name") in chosen]
+            data["timetable"] = [row for row in edited_timetable_rows if row.get("name") in chosen]
             neon_storage.save(user_key, data)
             st.success("課程已建立，可在總覽編輯配分與成績，也可回 LINE 使用。")
             st.rerun()
