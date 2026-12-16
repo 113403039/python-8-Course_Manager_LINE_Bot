@@ -274,7 +274,13 @@ with tab_pdf:
     preview = st.session_state.get("pdf_preview")
     if preview:
         st.success("解析完成，請確認以下資料")
-        st.json(preview)
+        st.write(f"**辨識到的課程：** {preview.get('course_name', '未命名')}　｜　**配分合計：** {preview.get('grading_total', 0):g}%")
+        if preview.get("grading_warning"):
+            st.warning(preview["grading_warning"] + " 可先確認下表，再回 LINE 修正配分。")
+        grading_rows = [{"評分項目": name, "配分 (%)": weight} for name, weight in preview.get("grading", {}).items()]
+        st.dataframe(grading_rows, use_container_width=True, hide_index=True)
+        if preview.get("exams"):
+            st.dataframe(preview["exams"], use_container_width=True, hide_index=True)
         course_choices = ["新增課程"] + list(courses)
         selected_course = st.selectbox(
             "要匯入哪一門課？",
@@ -293,6 +299,9 @@ with tab_pdf:
         if st.button("確認匯入 Neon"):
             if not import_course_name:
                 st.warning("請先選擇或輸入課程名稱。")
+                st.stop()
+            if preview.get("grading_total") != 100:
+                st.error("配分合計不是 100%，為避免錯誤寫入，請先在 LINE 修正配分後再匯入。")
                 st.stop()
             data = neon_storage.load(user_key) or {"courses": {}}
             course = data.setdefault("courses", {}).setdefault(

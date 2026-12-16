@@ -54,8 +54,7 @@ def parse_syllabus(file_bytes, mime_type="application/pdf", course_name_override
     if not grading:
         raise ValueError("找不到可用的評分項目")
     total = sum(grading.values())
-    if total != 100:
-        raise ValueError(f"一般配分目前合計 {total:g}%，請核對課綱後用 LINE 手動設定")
+    warning = "" if total == 100 else f"一般配分目前合計 {total:g}%，請確認是否有重複或漏讀項目。"
 
     exams = []
     for item in result.get("exams", []):
@@ -69,4 +68,5 @@ def parse_syllabus(file_bytes, mime_type="application/pdf", course_name_override
             continue
         if name and not any(e["name"] == name and e["date"] == event_date for e in exams):
             exams.append({"name": name, "date": event_date})
-    return {"course_name": course_name, "grading": grading, "exams": exams}
+    return {"course_name": course_name, "grading": grading, "grading_total": total,
+            "grading_warning": warning, "exams": exams}
