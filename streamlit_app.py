@@ -278,7 +278,16 @@ with tab_pdf:
         if preview.get("grading_warning"):
             st.warning(preview["grading_warning"] + " 可先確認下表，再回 LINE 修正配分。")
         grading_rows = [{"評分項目": name, "配分 (%)": weight} for name, weight in preview.get("grading", {}).items()]
-        st.dataframe(grading_rows, use_container_width=True, hide_index=True)
+        edited_grading_rows = st.data_editor(
+            grading_rows, use_container_width=True, hide_index=True,
+            disabled=["評分項目"], num_rows="dynamic",
+            column_config={"配分 (%)": st.column_config.NumberColumn("配分 (%)", min_value=0, max_value=100, step=1)},
+            key="editable-syllabus-grading",
+        )
+        edited_grading = {str(row.get("評分項目", "")).strip(): float(row.get("配分 (%)", 0) or 0)
+                          for row in edited_grading_rows if str(row.get("評分項目", "")).strip()}
+        edited_total = sum(edited_grading.values())
+        st.caption(f"目前編輯後配分合計：{edited_total:g}%")
         if preview.get("exams"):
             st.dataframe(preview["exams"], use_container_width=True, hide_index=True)
         course_choices = ["新增課程"] + list(courses)
@@ -300,14 +309,14 @@ with tab_pdf:
             if not import_course_name:
                 st.warning("請先選擇或輸入課程名稱。")
                 st.stop()
-            if preview.get("grading_total") != 100:
-                st.error("配分合計不是 100%，為避免錯誤寫入，請先在 LINE 修正配分後再匯入。")
+            if edited_total != 100:
+                st.error("配分合計必須是 100%，請直接在上方表格修改後再確認匯入。")
                 st.stop()
             data = neon_storage.load(user_key) or {"courses": {}}
             course = data.setdefault("courses", {}).setdefault(
                 import_course_name, {"grading": {}, "grades": {}, "events": []}
             )
-            course["grading"] = preview["grading"]
+            course["grading"] = {name: int(weight) if weight.is_integer() else weight for name, weight in edited_grading.items()}
             course.setdefault("grades", {})
             course.setdefault("events", [])
             for exam in preview.get("exams", []):
