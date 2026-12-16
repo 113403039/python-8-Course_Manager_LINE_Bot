@@ -446,12 +446,22 @@ with tab_timetable:
         st.divider()
         st.subheader("已確認的課表")
         st.caption("課表會保留在這裡；若只想新增部分課程，請在上方勾選後再確認。")
-        st.dataframe(saved_timetable, use_container_width=True, hide_index=True)
+        edited_saved_timetable = st.data_editor(
+            saved_timetable, use_container_width=True, hide_index=True, num_rows="dynamic",
+            disabled=["name"], key="saved-timetable-editor",
+        )
+        if st.button("儲存課表欄位修改", key="save-timetable-edits"):
+            data = neon_storage.load(user_key) or {"courses": {}}
+            data["timetable"] = edited_saved_timetable
+            neon_storage.save(user_key, data)
+            st.success("課表欄位已更新。")
+            st.rerun()
     st.subheader("手動新增／刪除課程")
     new_name = st.text_input("新增課程名稱", key="manual-course-name")
     if st.button("新增課程") and new_name.strip():
         data = neon_storage.load(user_key) or {"courses": {}}
         data.setdefault("courses", {}).setdefault(new_name.strip(), {"grading": {}, "grades": {}, "events": []})
+        data.setdefault("timetable", []).append({"name": new_name.strip(), "weekday": "", "period": "", "room": "", "teacher": ""})
         neon_storage.save(user_key, data)
         st.rerun()
     if courses:

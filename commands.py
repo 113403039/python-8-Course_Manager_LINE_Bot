@@ -711,7 +711,12 @@ def _handle_text(user_data, text, save, user_key=None):
             except ValueError as error:
                 return str(error)
             lines = ["我的考試資訊"]
-            lines.extend(f"{e['date']}｜{e['course']}｜{e['name']}" for e in visible)
+            for e in visible:
+                reminder = e.get("reminder") or {}
+                reminder_text = ""
+                if reminder.get("days"):
+                    reminder_text = "｜提醒 " + ",".join(str(day) + "天前" for day in reminder["days"]) + " " + str(reminder.get("time", ""))
+                lines.append(f"{e['date']}｜{e['course']}｜{e['name']}{reminder_text}")
             if actions:
                 lines.append("翻頁：" + "、".join(cmd for _,cmd in actions))
             return Choices("\n".join(lines), actions)
@@ -721,7 +726,11 @@ def _handle_text(user_data, text, save, user_key=None):
         for exam in upcoming[:3]:
             days = (date.fromisoformat(exam["date"]) - today).days
             when = "今天" if days == 0 else f"還有 {days} 天"
-            lines.append(f"{exam['date']}｜{exam['course']}｜{exam['name']}（{when}）")
+            reminder = exam.get("reminder") or {}
+            reminder_text = ""
+            if reminder.get("days"):
+                reminder_text = "｜提醒 " + ",".join(str(day) + "天前" for day in reminder["days"]) + " " + str(reminder.get("time", ""))
+            lines.append(f"{exam['date']}｜{exam['course']}｜{exam['name']}（{when}）{reminder_text}")
         if not upcoming:
             lines.append("目前沒有即將到來的考試。")
         lines.append("輸入「全部考試」可查看完整清單。")

@@ -328,6 +328,7 @@ def list_all_exams(user_data):
                     "course": course_name.strip(),
                     "name": exam_name.strip(),
                     "date": event_date,
+                    "reminder": event.get("reminder"),
                 }
             )
 
