@@ -435,9 +435,14 @@ with tab_timetable:
                 data.setdefault("courses", {}).setdefault(name, {"grading": {}, "grades": {}, "events": []})
             data["timetable"] = [row for row in rows if row.get("name") in chosen]
             neon_storage.save(user_key, data)
-            st.session_state.pop("timetable_preview", None)
             st.success("課程已建立，可在總覽編輯配分與成績，也可回 LINE 使用。")
             st.rerun()
+    saved_timetable = user_data.get("timetable", [])
+    if saved_timetable:
+        st.divider()
+        st.subheader("已確認的課表")
+        st.caption("課表會保留在這裡；若只想新增部分課程，請在上方勾選後再確認。")
+        st.dataframe(saved_timetable, use_container_width=True, hide_index=True)
     st.subheader("手動新增／刪除課程")
     new_name = st.text_input("新增課程名稱", key="manual-course-name")
     if st.button("新增課程") and new_name.strip():
