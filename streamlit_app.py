@@ -288,6 +288,10 @@ with tab_pdf:
                           for row in edited_grading_rows if str(row.get("評分項目", "")).strip()}
         edited_total = sum(edited_grading.values())
         st.caption(f"目前編輯後配分合計：{edited_total:g}%")
+        confirm_nonstandard_total = True
+        if edited_total != 100:
+            st.warning("配分合計不是 100%；你仍可直接匯入，之後可在學習總覽或 LINE 再調整。")
+            confirm_nonstandard_total = st.checkbox("我確認要以目前配分匯入", key="confirm-nonstandard-grading")
         if preview.get("exams"):
             st.dataframe(preview["exams"], use_container_width=True, hide_index=True)
         course_choices = ["新增課程"] + list(courses)
@@ -309,8 +313,8 @@ with tab_pdf:
             if not import_course_name:
                 st.warning("請先選擇或輸入課程名稱。")
                 st.stop()
-            if edited_total != 100:
-                st.error("配分合計必須是 100%，請直接在上方表格修改後再確認匯入。")
+            if edited_total != 100 and not confirm_nonstandard_total:
+                st.error("請先勾選確認，才能匯入非 100% 的配分。")
                 st.stop()
             data = neon_storage.load(user_key) or {"courses": {}}
             course = data.setdefault("courses", {}).setdefault(
