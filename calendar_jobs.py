@@ -151,17 +151,22 @@ def wake():
 @routes.post("/internal/calendar/tick")
 def tick():
     secret = os.getenv("CALENDAR_CRON_SECRET")
-    if not secret or not hmac.compare_digest(
+    authorized = bool(secret) and hmac.compare_digest(
         request.headers.get("Authorization", ""), "Bearer " + secret
-    ):
+    )
+    if not authorized:
+        print("CALENDAR TICK rejected: secret verification failed", flush=True)
         return "", 403
     store.expire_past_exams()
     # Streamlit can add or edit exams without going through the LINE webhook.
     # Rebuild the durable reminder projection before selecting the next job.
     with neon_storage.connect() as db:
         owners = [row[0] for row in db.execute("SELECT user_key FROM line_users").fetchall()]
+    print(f"CALENDAR TICK accepted: owners={len(owners)}", flush=True)
     for owner in owners:
         with neon_storage.user_transaction(owner) as db:
             store.reconcile(db, owner, neon_storage.load(owner) or {})
     run_one()
-    return {"next": next_time()}
+    upcoming = next_time()
+    print(f"CALENDAR TICK next={upcoming}", flush=True)
+    return {"next": upcoming}
