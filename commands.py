@@ -254,8 +254,22 @@ def _list_all_exams(user_data):
         is_valid, _ = calc_and_storage.valid_date(event_date)
         if not is_valid:
             continue
+        # Preserve the reminder projection so LINE can show the same schedule
+        # that the learning platform displays.  Older records may still store
+        # the two legacy fields, so normalize them here as a fallback too.
+        reminder = event.get("reminder")
+        if not reminder and event.get("reminder_days"):
+            reminder = {
+                "days": event.get("reminder_days", []),
+                "time": event.get("reminder_time", ""),
+            }
         exams.append(
-            {"course": course_name, "name": exam_name, "date": event_date}
+            {
+                "course": course_name,
+                "name": exam_name,
+                "date": event_date,
+                "reminder": reminder or {},
+            }
         )
     return sorted(exams, key=lambda event: (event["date"], event["course"]))
 
