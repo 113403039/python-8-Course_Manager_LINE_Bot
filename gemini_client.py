@@ -34,6 +34,18 @@ NOTE_IMAGE_SCHEMA = {
     "required": ["is_class_content", "is_blurry", "reason"],
 }
 
+TIMETABLE_SCHEMA = {
+    "type": "object",
+    "properties": {"courses": {"type": "array", "items": {
+        "type": "object", "properties": {
+            "name": {"type": "string"}, "weekday": {"type": "string"},
+            "period": {"type": "string"}, "room": {"type": "string"},
+            "teacher": {"type": "string"}
+        }, "required": ["name", "weekday", "period", "room", "teacher"]
+    }}},
+    "required": ["courses"],
+}
+
 
 SYLLABUS_SCHEMA = {
     "type": "object",
@@ -212,6 +224,32 @@ def inspect_note_image(image_bytes, mime_type):
         return json.loads(output)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise ValueError("Gemini 回傳的圖片檢查格式無法解析") from error
+
+
+def extract_timetable_images(images):
+    """Read one or more timetable screenshots and return normalized course rows."""
+    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("尚未設定 GEMINI_API_KEY")
+    prompt = ("請從這些課表截圖整理所有課程。相同課程只回傳一次；看不清楚的欄位留空，"
+              "不要猜測。weekday 請用星期一到星期日，period 保留節次或時間，"
+              "只回傳 JSON，不要 Markdown。")
+    parts = [{"text": prompt}]
+    for image_bytes, mime_type in images:
+        parts.append({"inline_data": {"mime_type": mime_type,
+                                       "data": base64.b64encode(image_bytes).decode("ascii")}})
+    response = requests.post(
+        API_URL.format(model=(os.getenv("GEMINI_MODEL") or DEFAULT_MODEL).strip()),
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json={"contents": [{"parts": parts}], "generationConfig": {
+            "responseMimeType": "application/json", "responseJsonSchema": TIMETABLE_SCHEMA,
+            "temperature": 0}}, timeout=90)
+    response.raise_for_status()
+    try:
+        output = response.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(output)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError("Gemini 回傳的課表格式無法解析") from error
 
 
 def analyze_midterm_risk(course_name, summary):

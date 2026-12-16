@@ -57,7 +57,7 @@ user_key = st.session_state.user_key
 user_data = neon_storage.load(user_key) or {"courses": {}}
 courses = user_data.get("courses", {})
 
-tab_dashboard, tab_warning, tab_pdf, tab_notes = st.tabs(["我的學習總覽", "期中預警", "匯入 PDF 課綱", "學習筆記"])
+tab_dashboard, tab_warning, tab_pdf, tab_notes, tab_timetable = st.tabs(["我的學習總覽", "期中預警", "匯入 PDF 課綱", "學習筆記", "課表管理"])
 
 with tab_dashboard:
     today = date.today()
@@ -75,7 +75,7 @@ with tab_dashboard:
             except ValueError:
                 continue
             if exam_date >= today:
-                upcoming_exams.append((exam_date, course_name, exam.get("title", "考試")))
+                upcoming_exams.append((exam_date, course_name, exam.get("name") or exam.get("title", "考試")))
     upcoming_exams.sort()
     metric_a, metric_b, metric_c, metric_d = st.columns(4)
     metric_a.metric("📘 課程", len(courses))
@@ -135,7 +135,7 @@ with tab_dashboard:
                 st.rerun()
             exams = course.get("events", [])
             if exams:
-                st.write("考試：", "、".join(f"{e.get('date')} {e.get('title', '')}" for e in exams))
+                st.write("考試：", "、".join(f"{e.get('date')} {e.get('name') or e.get('title', '')}" for e in exams))
 
 with tab_warning:
     st.subheader("📣 期中停修預警")
@@ -165,6 +165,40 @@ with tab_warning:
                                     "mode": reminder_mode, "days": reminder_days, "time": reminder_time.strftime("%H:%M")}
         neon_storage.save(user_key, data)
         st.success("期中預警設定已儲存。")
+
+    st.subheader("期中考試日期與提醒")
+    st.caption("可在這裡新增、刪除各科考試，並設定提醒；資料會同步回 LINE Bot 使用的 Neon。")
+    if courses:
+        exam_course = st.selectbox("課程", list(courses), key="warning_exam_course")
+        exam_title = st.text_input("考試名稱", placeholder="例如：期中考", key="warning_exam_title")
+        exam_date = st.date_input("考試日期", value=date.today(), key="warning_exam_date")
+        exam_time = st.time_input("考試時間（可選）", value=datetime.strptime("09:00", "%H:%M").time(), key="warning_exam_time")
+        exam_offsets = st.multiselect("提前提醒（天）", [1, 2, 3, 4, 5, 6, 7], default=[1, 3], key="warning_exam_offsets")
+        exam_remind_time = st.time_input("提醒時間", value=datetime.strptime("20:00", "%H:%M").time(), key="warning_exam_remind_time")
+        if st.button("新增考試與提醒", key="add-warning-exam"):
+            if not exam_title.strip():
+                st.warning("請輸入考試名稱。")
+            else:
+                data = neon_storage.load(user_key) or {"courses": {}}
+                course = data.setdefault("courses", {}).setdefault(exam_course, {"grading": {}, "grades": [], "events": []})
+                events = course.setdefault("events", [])
+                events[:] = [e for e in events if not (e.get("date") == exam_date.isoformat() and (e.get("name") or e.get("title")) == exam_title.strip())]
+                events.append({"date": exam_date.isoformat(), "name": exam_title.strip(), "time": exam_time.strftime("%H:%M"),
+                               "reminder": {"days": exam_offsets, "time": exam_remind_time.strftime("%H:%M")}})
+                neon_storage.save(user_key, data)
+                st.success("考試與提醒已儲存；之後也可從 LINE 查詢或修改。")
+                st.rerun()
+        for course_name, course in courses.items():
+            for event_index, event in enumerate(course.get("events", [])):
+                cols = st.columns([3, 2, 1])
+                cols[0].write(f"**{course_name}｜{event.get('name') or event.get('title', '考試')}**\n\n{event.get('date', '')} {event.get('time', '')}")
+                reminder = event.get("reminder") or {}
+                cols[1].caption("提醒：" + (", ".join(str(x) + "天前" for x in reminder.get("days", [])) or "未設定"))
+                if cols[2].button("刪除", key=f"delete-exam-{course_name}-{event_index}"):
+                    data = neon_storage.load(user_key) or {"courses": {}}
+                    data["courses"].get(course_name, {}).setdefault("events", []).pop(event_index)
+                    neon_storage.save(user_key, data)
+                    st.rerun()
 
     st.subheader("課程風險分析")
     if courses:
@@ -218,19 +252,6 @@ with tab_warning:
             except Exception as exc:
                 st.error(f"AI 分析失敗。原因：{exc}")
 
-        st.subheader("上傳成績分布照片")
-        selected_risk = st.selectbox("要儲存分布的課程", list(courses))
-        st.caption("Gemini 會依照片中的實際分數區間辨識，不強制五個區間。")
-        distribution_file = st.file_uploader("成績分布圖", type=["png", "jpg", "jpeg", "webp"], key="distribution_file")
-        if distribution_file and st.button("辨識並儲存成績分布"):
-            try:
-                parsed_distribution = gemini_client.extract_score_distribution_image(distribution_file.getvalue(), distribution_file.type)
-                data = neon_storage.load(user_key) or {"courses": {}}
-                data["courses"][selected_risk]["score_distribution"] = parsed_distribution.get("distribution", [])
-                neon_storage.save(user_key, data)
-                st.success("成績分布已儲存。")
-            except Exception as exc:
-                st.error(f"辨識失敗。原因：{exc}")
     else:
         st.info("請先建立課程，才能進行期中預警分析。")
 
@@ -281,8 +302,8 @@ with tab_pdf:
             course.setdefault("grades", {})
             course.setdefault("events", [])
             for exam in preview.get("exams", []):
-                if not any(e.get("date") == exam["date"] and e.get("title") == exam["name"] for e in course["events"]):
-                    course["events"].append({"date": exam["date"], "title": exam["name"]})
+                if not any(e.get("date") == exam["date"] and (e.get("name") or e.get("title")) == exam["name"] for e in course["events"]):
+                    course["events"].append({"date": exam["date"], "name": exam["name"]})
             neon_storage.save(user_key, data)
             st.session_state.pop("pdf_preview", None)
             st.success("已匯入 Neon；課程配分頁面已更新，回到 LINE 即可查詢。")
@@ -290,97 +311,124 @@ with tab_pdf:
 
 with tab_notes:
     st.subheader("新增學習筆記")
-    course_name = st.selectbox("課程", ["（不指定課程）"] + list(courses))
+    course_name = st.selectbox("課程", ["（不指定課程）"] + list(courses), key="note_course")
     title = st.text_input("筆記標題")
     note_date = st.date_input("上課日期", value=date.today())
     chapter = st.text_input("章節／簡報頁", placeholder="例如：第三章、投影片 12–18")
-    content = st.text_area("筆記內容", height=180)
-    note_image = st.file_uploader("板書或補充圖片（可選）", type=["png", "jpg", "jpeg", "webp"], key="note_image")
-    camera_image = st.camera_input("或使用相機拍攝板書／補充資料")
-    selected_note_image = camera_image or note_image
-    image_check = st.session_state.get("note_image_check")
-    if selected_note_image and st.button("請 AI 檢查圖片是否清楚且為課堂內容"):
+    content = st.text_area("筆記內容", height=160)
+    note_files = st.file_uploader("板書或補充圖片（一次最多 10 張）", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="note_images")
+    camera_image = st.camera_input("或使用相機補拍一張")
+    images = list(note_files or [])
+    if camera_image and len(images) < 10:
+        images.append(camera_image)
+    if len(images) > 10:
+        st.error("每則筆記最多只能儲存 10 張圖片，請減少選取數量。")
+        images = images[:10]
+    image_checks = st.session_state.get("note_image_checks", {})
+    if images and st.button("請 AI 檢查全部圖片"):
         try:
-            image_check = gemini_client.inspect_note_image(selected_note_image.getvalue(), selected_note_image.type)
-            st.session_state.note_image_check = image_check
+            image_checks = {str(i): gemini_client.inspect_note_image(img.getvalue(), img.type) for i, img in enumerate(images)}
+            st.session_state.note_image_checks = image_checks
         except Exception as exc:
             st.error(f"圖片檢查失敗。原因：{exc}")
-    if image_check and selected_note_image:
-        if image_check.get("is_blurry") or not image_check.get("is_class_content"):
-            st.warning(f"圖片檢查提醒：{image_check.get('reason', '圖片可能不適合當作課堂筆記。')}" )
-            confirm_image = st.checkbox("我確認仍要儲存這張圖片", key="confirm_note_image")
-        else:
-            st.success("圖片清楚，且看起來是板書、投影片或課堂補充內容。")
-            confirm_image = True
-    else:
-        confirm_image = not selected_note_image
+    force_save = True
+    for index, img in enumerate(images):
+        result = image_checks.get(str(index))
+        if result and (result.get("is_blurry") or not result.get("is_class_content")):
+            st.warning(f"第 {index + 1} 張：{result.get('reason', '可能不是清楚的課堂內容。')}")
+            force_save = force_save and st.checkbox(f"我確認仍要儲存第 {index + 1} 張", key=f"confirm-note-{index}")
+        elif result:
+            st.success(f"第 {index + 1} 張圖片看起來適合當課堂筆記。")
+        elif images:
+            force_save = False
     if st.button("儲存筆記"):
-        if not title.strip() and not selected_note_image:
+        if not title.strip() and not images:
             st.warning("請填寫標題，或至少上傳一張圖片。")
-        elif selected_note_image and not image_check:
-            st.warning("請先按「請 AI 檢查圖片」；確認圖片後才能儲存。")
-        elif selected_note_image and not confirm_image:
-            st.warning("請確認是否仍要儲存這張圖片。")
+        elif images and len(image_checks) != len(images):
+            st.warning("請先按「請 AI 檢查全部圖片」。")
+        elif not force_save:
+            st.warning("請確認所有被標記的圖片是否仍要儲存。")
         else:
             with neon_storage.connection() as db:
-                db.execute("INSERT INTO learning_notes (user_key, course_name, title, content, note_date, chapter, image_bytes, image_mime) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-                           (user_key, None if course_name.startswith("（") else course_name, title.strip() or "板書筆記",
-                            content.strip(), note_date, chapter.strip(), selected_note_image.getvalue() if selected_note_image else None,
-                            selected_note_image.type if selected_note_image else None))
-            st.session_state.pop("note_image_check", None)
-            st.success("筆記已儲存。")
+                row = db.execute("INSERT INTO learning_notes (user_key, course_name, title, content, note_date, chapter) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+                                 (user_key, None if course_name.startswith("（") else course_name, title.strip() or "板書筆記", content.strip(), note_date, chapter.strip())).fetchone()
+                for img in images:
+                    db.execute("INSERT INTO learning_note_images (note_id, image_bytes, image_mime) VALUES (%s,%s,%s)", (row[0], img.getvalue(), img.type))
+            st.session_state.pop("note_image_checks", None)
+            st.success(f"筆記已儲存，包含 {len(images)} 張圖片。")
+            st.rerun()
     with neon_storage.connection() as db:
-        notes = db.execute("SELECT id, title, course_name, content, note_date, chapter, image_bytes, image_mime, reviewed, updated_at FROM learning_notes WHERE user_key=%s ORDER BY COALESCE(note_date, updated_at::date) DESC, updated_at DESC", (user_key,)).fetchall()
+        notes = db.execute("SELECT id, title, course_name, content, note_date, chapter, reviewed, updated_at FROM learning_notes WHERE user_key=%s ORDER BY COALESCE(note_date, updated_at::date) DESC, updated_at DESC", (user_key,)).fetchall()
     st.divider()
     st.subheader("我的筆記庫")
-    total_words = sum(len(str(note[3]).replace(" ", "")) for note in notes)
-    stat_a, stat_b, stat_c = st.columns(3)
-    stat_a.metric("筆記總數", len(notes))
-    stat_b.metric("累積字數", total_words)
-    stat_c.metric("最近更新", notes[0][9].strftime("%m/%d") if notes else "尚無")
-
     note_courses = sorted({note[2] for note in notes if note[2]})
-    filter_a, filter_b = st.columns([2, 1])
-    with filter_a:
-        note_query = st.text_input("搜尋筆記", placeholder="輸入標題或內容關鍵字…")
-    with filter_b:
-        note_filter = st.selectbox("課程篩選", ["全部課程"] + note_courses)
-    review_filter = st.selectbox("複習狀態", ["全部", "尚未複習", "已複習"])
-
-    visible_notes = []
-    for note in notes:
-        note_id, note_title, note_course, note_content, saved_date, saved_chapter, image_bytes, image_mime, reviewed, updated = note
-        haystack = f"{note_title} {note_course or ''} {note_content}".casefold()
-        if note_query.strip().casefold() not in haystack:
+    note_query = st.text_input("搜尋筆記", placeholder="輸入標題或內容關鍵字…")
+    note_filter = st.selectbox("課程篩選", ["全部課程"] + note_courses)
+    for note_id, note_title, note_course, note_content, saved_date, saved_chapter, reviewed, updated in notes:
+        if note_query.strip().casefold() not in f"{note_title} {note_course or ''} {note_content}".casefold():
             continue
         if note_filter != "全部課程" and note_course != note_filter:
             continue
-        if review_filter == "尚未複習" and reviewed:
-            continue
-        if review_filter == "已複習" and not reviewed:
-            continue
-        visible_notes.append(note)
+        with st.expander(f"{'✅' if reviewed else '○'} {note_title}｜{note_course or '未指定課程'}｜{saved_date or updated:%Y-%m-%d}"):
+            if saved_chapter: st.caption(f"章節：{saved_chapter}")
+            if note_content: st.write(note_content)
+            with neon_storage.connection() as db:
+                note_images = db.execute("SELECT id, image_bytes, image_mime, reviewed FROM learning_note_images WHERE note_id=%s ORDER BY id", (note_id,)).fetchall()
+            if note_images:
+                st.caption(f"共 {len(note_images)} 張圖片；勾選後可標記為已複習")
+                choices = []
+                for image_id, image_bytes, image_mime, image_reviewed in note_images:
+                    st.image(image_bytes, caption=f"{'✅' if image_reviewed else '○'} 圖片 {image_id}", width=220)
+                    choices.append((str(image_id), image_reviewed))
+                selected = st.multiselect("選擇要複習的圖片", [item[0] for item in choices], key=f"select-images-{note_id}")
+                if st.button("標記選取圖片已複習", key=f"review-images-{note_id}") and selected:
+                    with neon_storage.connection() as db:
+                        db.execute("UPDATE learning_note_images SET reviewed=true WHERE note_id=%s AND id = ANY(%s)", (note_id, [int(item) for item in selected]))
+                    st.rerun()
+            a, b = st.columns(2)
+            if a.button("標記整則筆記已複習" if not reviewed else "取消整則複習", key=f"review-note-{note_id}"):
+                with neon_storage.connection() as db: db.execute("UPDATE learning_notes SET reviewed=%s, updated_at=now() WHERE id=%s AND user_key=%s", (not reviewed, note_id, user_key))
+                st.rerun()
+            if b.button("刪除這則筆記", key=f"delete-note-{note_id}"):
+                with neon_storage.connection() as db: db.execute("DELETE FROM learning_notes WHERE id=%s AND user_key=%s", (note_id, user_key))
+                st.rerun()
 
-    st.caption(f"顯示 {len(visible_notes)} / {len(notes)} 筆｜點擊標題查看完整內容")
-    for note_id, note_title, note_course, note_content, saved_date, saved_chapter, image_bytes, image_mime, reviewed, updated in visible_notes:
-        label = f"{'✅' if reviewed else '○'} {note_title}　｜　{note_course or '未指定課程'}　｜　{saved_date or updated:%Y-%m-%d}"
-        preview = " ".join(str(note_content).split())[:100]
-        with st.expander(label, expanded=False):
-            if saved_chapter:
-                st.caption(f"章節：{saved_chapter}")
-            st.caption(preview + ("…" if len(str(note_content)) > 100 else ""))
-            if note_content:
-                st.write(note_content)
-            if image_bytes and image_mime:
-                st.image(image_bytes, caption="板書／補充資料")
-            action_a, action_b = st.columns(2)
-            with action_a:
-                if st.button("取消複習標記" if reviewed else "標記為已複習", key=f"review-{note_id}"):
-                    with neon_storage.connection() as db:
-                        db.execute("UPDATE learning_notes SET reviewed=%s, updated_at=now() WHERE id=%s AND user_key=%s", (not reviewed, note_id, user_key))
-                    st.rerun()
-            with action_b:
-                if st.button("刪除這則筆記", key=f"delete-{note_id}"):
-                    with neon_storage.connection() as db:
-                        db.execute("DELETE FROM learning_notes WHERE id=%s AND user_key=%s", (note_id, user_key))
-                    st.rerun()
+with tab_timetable:
+    st.subheader("課表管理")
+    st.caption("上傳一到多張課表截圖，Gemini 會整理課程；確認後可一次建立，之後也能單獨新增或刪除。")
+    timetable_files = st.file_uploader("上傳課表圖片（可多選）", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="timetable_files")
+    if timetable_files and st.button("請 Gemini 辨識課表"):
+        try:
+            st.session_state.timetable_preview = gemini_client.extract_timetable_images([(f.getvalue(), f.type) for f in timetable_files])
+        except Exception as exc:
+            st.error(f"課表解析失敗。原因：{exc}")
+    timetable_preview = st.session_state.get("timetable_preview", {})
+    rows = timetable_preview.get("courses", [])
+    if rows:
+        st.dataframe(rows, use_container_width=True, hide_index=True)
+        chosen = st.multiselect("選擇要建立的課程", sorted({row.get("name", "").strip() for row in rows if row.get("name")}), default=sorted({row.get("name", "").strip() for row in rows if row.get("name")}))
+        if st.button("確認建立選取課程"):
+            data = neon_storage.load(user_key) or {"courses": {}}
+            for name in chosen:
+                data.setdefault("courses", {}).setdefault(name, {"grading": {}, "grades": {}, "events": []})
+            data["timetable"] = [row for row in rows if row.get("name") in chosen]
+            neon_storage.save(user_key, data)
+            st.session_state.pop("timetable_preview", None)
+            st.success("課程已建立，可在總覽編輯配分與成績，也可回 LINE 使用。")
+            st.rerun()
+    st.subheader("手動新增／刪除課程")
+    new_name = st.text_input("新增課程名稱", key="manual-course-name")
+    if st.button("新增課程") and new_name.strip():
+        data = neon_storage.load(user_key) or {"courses": {}}
+        data.setdefault("courses", {}).setdefault(new_name.strip(), {"grading": {}, "grades": {}, "events": []})
+        neon_storage.save(user_key, data)
+        st.rerun()
+    if courses:
+        delete_name = st.selectbox("選擇要刪除的課程", list(courses), key="delete-course-name")
+        confirm_delete = st.checkbox("我確認要刪除此課程及其成績、考試與目標", key="confirm-delete-course")
+        if st.button("刪除課程") and confirm_delete:
+            data = neon_storage.load(user_key) or {"courses": {}}
+            data.get("courses", {}).pop(delete_name, None)
+            neon_storage.save(user_key, data)
+            st.success(f"已刪除「{delete_name}」。")
+            st.rerun()

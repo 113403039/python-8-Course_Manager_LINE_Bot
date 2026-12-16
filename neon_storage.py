@@ -56,6 +56,14 @@ def initialize():
             "ALTER TABLE learning_notes ADD COLUMN IF NOT EXISTS reviewed boolean NOT NULL DEFAULT false",
         ):
             db.execute(statement)
+        db.execute("""CREATE TABLE IF NOT EXISTS learning_note_images (
+            id bigserial PRIMARY KEY,
+            note_id bigint NOT NULL REFERENCES learning_notes(id) ON DELETE CASCADE,
+            image_bytes bytea NOT NULL,
+            image_mime text NOT NULL,
+            reviewed boolean NOT NULL DEFAULT false,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )""")
         db.execute("DELETE FROM platform_tokens WHERE expires_at < now() - interval '1 day'")
 
 
