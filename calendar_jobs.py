@@ -156,5 +156,12 @@ def tick():
     ):
         return "", 403
     store.expire_past_exams()
+    # Streamlit can add or edit exams without going through the LINE webhook.
+    # Rebuild the durable reminder projection before selecting the next job.
+    with neon_storage.connect() as db:
+        owners = [row[0] for row in db.execute("SELECT user_key FROM line_users").fetchall()]
+    for owner in owners:
+        with neon_storage.user_transaction(owner) as db:
+            store.reconcile(db, owner, neon_storage.load(owner) or {})
     run_one()
     return {"next": next_time()}
