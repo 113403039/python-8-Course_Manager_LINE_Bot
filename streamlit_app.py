@@ -25,7 +25,7 @@ div.stButton > button { border: 1px solid #9b4b3f; border-radius: 5px; backgroun
 div.stButton > button:hover { border-color: #315f55; color: #315f55; background: #edf2ed; transform: translateY(-1px); }
 div[data-testid="stExpander"] { border: 1px solid #d8cdbd; border-radius: 5px; background: #fffdf8; }
 </style>
-<div class="hero"><h1>📚 課程管家學習平台</h1><p>把課程、成績、考試與學習筆記集中在一個地方。</p></div>
+<div class="hero"><h1>📚 課程管家學習平台</h1><p>把課程、成績、考試與學習筆記集中在一個地方。｜課表管理已啟用</p></div>
 """, unsafe_allow_html=True)
 
 token = st.query_params.get("token", "")
@@ -57,7 +57,7 @@ user_key = st.session_state.user_key
 user_data = neon_storage.load(user_key) or {"courses": {}}
 courses = user_data.get("courses", {})
 
-tab_dashboard, tab_warning, tab_pdf, tab_notes, tab_timetable = st.tabs(["我的學習總覽", "期中預警", "匯入 PDF 課綱", "學習筆記", "課表管理"])
+tab_dashboard, tab_warning, tab_pdf, tab_notes, tab_timetable = st.tabs(["我的學習總覽", "期中預警", "匯入 PDF 課綱", "學習筆記", "課表管理（新）"])
 
 with tab_dashboard:
     today = date.today()
