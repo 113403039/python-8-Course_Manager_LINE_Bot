@@ -162,7 +162,17 @@ def tick():
     # Rebuild the durable reminder projection before selecting the next job.
     with neon_storage.connect() as db:
         owners = [row[0] for row in db.execute("SELECT user_key FROM line_users").fetchall()]
+        state = db.execute(
+            "SELECT count(*), count(*) FILTER (WHERE recipient IS NOT NULL) FROM cal_accounts"
+        ).fetchone()
+        due_state = db.execute(
+            "SELECT count(*), min(due) FROM cal_due"
+        ).fetchone()
     print(f"CALENDAR TICK accepted: owners={len(owners)}", flush=True)
+    print(
+        f"CALENDAR TICK state: accounts={state[0]} recipients={state[1]} due={due_state[0]} next_due={due_state[1]}",
+        flush=True,
+    )
     for owner in owners:
         with neon_storage.user_transaction(owner) as db:
             store.reconcile(db, owner, neon_storage.load(owner) or {})
