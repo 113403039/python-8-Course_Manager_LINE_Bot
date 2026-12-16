@@ -34,7 +34,21 @@ def consume(token):
 
 
 def link_for(user_id):
-    return link_for_key(neon_storage.user_key(user_id))
+    link = link_for_key(neon_storage.user_key(user_id))
+    # The Streamlit service only receives the hashed owner key. Register the
+    # sealed LINE recipient while the Flask webhook still has the real user id,
+    # so reminders created in Streamlit can also be pushed to LINE.
+    if link and os.getenv("CALENDAR_KEY"):
+        try:
+            import calendar_store
+            with neon_storage.connection() as db:
+                db.execute("""INSERT INTO cal_accounts(owner, recipient)
+                    VALUES (%s,%s)
+                    ON CONFLICT(owner) DO UPDATE SET recipient=excluded.recipient""",
+                           (neon_storage.user_key(user_id), calendar_store.seal(user_id)))
+        except Exception as error:
+            print("學習平台連結未能登記 LINE 提醒收件者：", error, flush=True)
+    return link
 
 
 def link_for_key(key):
