@@ -315,7 +315,7 @@ def list_all_exams(user_data):
             if not isinstance(event, dict):
                 continue
 
-            exam_name = event.get("name")
+            exam_name = event.get("name") or event.get("title")
             event_date = event.get("date")
             if not isinstance(exam_name, str) or not exam_name.strip():
                 continue
@@ -323,12 +323,15 @@ def list_all_exams(user_data):
             if not is_valid:
                 continue
 
+            reminder = event.get("reminder")
+            if not reminder and event.get("reminder_days"):
+                reminder = {"days": event.get("reminder_days", []), "time": event.get("reminder_time", "")}
             exams.append(
                 {
                     "course": course_name.strip(),
                     "name": exam_name.strip(),
                     "date": event_date,
-                    "reminder": event.get("reminder"),
+                    "reminder": reminder,
                 }
             )
 
