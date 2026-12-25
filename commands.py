@@ -124,6 +124,11 @@ def confirm_pending(user_data):
         if user_data["courses"].pop(name, None) is None:
             result = f"課程「{name}」已不存在。"
         else:
+            # 課程刪除後同步清掉個人課表中的同名課程，避免平台仍顯示舊資料。
+            user_data["timetable"] = [
+                row for row in user_data.get("timetable", [])
+                if str(row.get("name", "")).strip() != name
+            ]
             result = f"課程「{name}」已刪除。"
 
     elif pending_type == "exam_change":

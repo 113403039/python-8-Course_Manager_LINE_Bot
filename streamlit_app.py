@@ -229,6 +229,10 @@ with tab_warning:
                 if warn_b.button("刪除課程", key=f"remove-risk-{impossible_course}"):
                     data = neon_storage.load(user_key) or {"courses": {}}
                     data.get("courses", {}).pop(impossible_course, None)
+                    data["timetable"] = [
+                        row for row in data.get("timetable", [])
+                        if str(row.get("name", "")).strip() != impossible_course
+                    ]
                     neon_storage.save(user_key, data)
                     st.rerun()
         selected_risks = st.multiselect("選擇要一次分析的課程", list(courses), default=list(courses))
@@ -433,11 +437,34 @@ with tab_timetable:
             help="可直接點擊 teacher、room、weekday、period 等欄位輸入或修改。",
         )
         chosen = st.multiselect("選擇要建立的課程", sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}), default=sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}))
+        timetable_mode = st.radio(
+            "課表匯入方式",
+            ["合併到目前課表", "以這次課表取代目前課表"],
+            horizontal=True,
+            key="timetable-import-mode",
+        )
         if st.button("確認建立選取課程"):
             data = neon_storage.load(user_key) or {"courses": {}}
             for name in chosen:
                 data.setdefault("courses", {}).setdefault(name, {"grading": {}, "grades": {}, "events": []})
-            data["timetable"] = [row for row in edited_timetable_rows if row.get("name") in chosen]
+            imported_rows = [dict(row) for row in edited_timetable_rows if str(row.get("name", "")).strip() in chosen]
+            if timetable_mode == "以這次課表取代目前課表":
+                data["timetable"] = imported_rows
+            else:
+                current_rows = data.setdefault("timetable", [])
+                existing_keys = {
+                    (str(row.get("name", "")).strip(), str(row.get("weekday", "")).strip(),
+                     str(row.get("period", "")).strip(), str(row.get("room", "")).strip(),
+                     str(row.get("teacher", "")).strip())
+                    for row in current_rows
+                }
+                for row in imported_rows:
+                    key = (str(row.get("name", "")).strip(), str(row.get("weekday", "")).strip(),
+                           str(row.get("period", "")).strip(), str(row.get("room", "")).strip(),
+                           str(row.get("teacher", "")).strip())
+                    if key not in existing_keys:
+                        current_rows.append(row)
+                        existing_keys.add(key)
             neon_storage.save(user_key, data)
             st.success("課程已建立，可在總覽編輯配分與成績，也可回 LINE 使用。")
             st.rerun()
@@ -453,6 +480,11 @@ with tab_timetable:
         if st.button("儲存課表欄位修改", key="save-timetable-edits"):
             data = neon_storage.load(user_key) or {"courses": {}}
             data["timetable"] = edited_saved_timetable
+            # 課表中的課名必須同步存在於課程清單，避免課表留下孤兒資料。
+            data["timetable"] = [
+                row for row in data["timetable"]
+                if str(row.get("name", "")).strip() in data.get("courses", {})
+            ]
             neon_storage.save(user_key, data)
             st.success("課表欄位已更新。")
             st.rerun()
@@ -470,6 +502,11 @@ with tab_timetable:
         if st.button("刪除課程") and confirm_delete:
             data = neon_storage.load(user_key) or {"courses": {}}
             data.get("courses", {}).pop(delete_name, None)
+            # 同步刪除已確認課表中的同名列，避免刪除後仍顯示在課表。
+            data["timetable"] = [
+                row for row in data.get("timetable", [])
+                if str(row.get("name", "")).strip() != delete_name
+            ]
             neon_storage.save(user_key, data)
             st.success(f"已刪除「{delete_name}」。")
             st.rerun()
