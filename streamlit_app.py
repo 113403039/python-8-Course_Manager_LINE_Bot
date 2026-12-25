@@ -434,7 +434,6 @@ with tab_timetable:
         edited_timetable_rows = st.data_editor(
             rows, use_container_width=True, hide_index=True, num_rows="dynamic",
             disabled=["name"], key="editable-timetable",
-            help="可直接點擊 teacher、room、weekday、period 等欄位輸入或修改。",
         )
         chosen = st.multiselect("選擇要建立的課程", sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}), default=sorted({str(row.get("name", "")).strip() for row in edited_timetable_rows if row.get("name")}))
         timetable_mode = st.radio(
